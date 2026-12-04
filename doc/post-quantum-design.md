@@ -166,3 +166,17 @@ regtest calls scrypt with Nfactor=10 and N=1<<(Nfactor+1)=2048.
 Use a local hashlib.scrypt N=2048, r=1, p=1 solver for the PQ functional
 test, retain SHA256d block IDs, and print combined test logs on failure.
 No Core PoW or PQ consensus rule changes. Revalidate via new CI run.
+
+### Regtest DGW fixture correction
+
+Run 47317887152 confirmed the scrypt correction: both nodes accepted
+heights 1 through 45, then rejected height 46 with bad-diffbits.
+Garlicoin GetNextWorkRequired invokes DarkGravityWave even on regtest;
+the inherited fixed nBits is therefore incorrect. The PQ test now
+computes each candidate's DGW target from its 45 actual ancestor headers,
+including Core's fixed-width uint256 truncation, timespan bounds and
+compact encoding. The synthetic chain uses 120-second timestamp spacing
+in the past to reduce test mining work; height 46 has an explicit nBits
+fixture. No change to production PoW or PQ consensus. The fixed-width
+intermediate overflow in the existing DGW implementation is a separate
+research concern, not altered here. Revalidate the functional test.

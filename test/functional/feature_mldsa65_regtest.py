@@ -17,6 +17,9 @@ from test_framework.util import assert_equal
 
 DOMAIN = b"Garlicoin/PQ/ML-DSA-65/regtest/v1"
 HEIGHT = 105
+POW_LIMIT = (1 << 255) - 1
+UINT256_MASK = (1 << 256) - 1
+BLOCK_SPACING = 120
 
 def fixture(*args):
     return bytes.fromhex(subprocess.check_output([os.environ["GRLC_PQ_FIXTURE_SIGNER"], *args], text=True).strip())
@@ -34,6 +37,41 @@ def digest(tx, i, script, amount):
         + struct.pack("<II", tx.nLockTime, 1)
     )
     return hash256(ser_string(DOMAIN) + inner)
+
+def compact_target(target):
+    """Match arith_uint256::GetCompact for a positive target."""
+    size = (target.bit_length() + 7) // 8
+    word = target >> (8 * (size - 3)) if size > 3 else target << (8 * (3 - size))
+    if word & 0x00800000:
+        word >>= 8
+        size += 1
+    return (size << 24) | word
+
+
+def next_bits(height, parent, headers):
+    """Match Garlicoin DarkGravityWave, including fixed-width arithmetic.
+
+    Unlike Bitcoin's regtest, GetNextWorkRequired calls DGW unconditionally.
+    Use the candidate's actual ancestry, not a global height-indexed list.
+    """
+    if height <= 45:
+        return compact_target(POW_LIMIT)
+    targets = []
+    cursor = parent
+    for _ in range(45):
+        header = headers[cursor]
+        targets.append(header)
+        cursor = "%064x" % header.hashPrevBlock
+    avg = 0
+    for count, header in enumerate(targets, 1):
+        target = uint256_from_compact(header.nBits)
+        # arith_uint256 multiplication and addition truncate at 256 bits.
+        avg = target if count == 1 else ((avg * count + target) & UINT256_MASK) // (count + 1)
+    elapsed = max(600, min(5400, targets[0].nTime - targets[-1].nTime))
+    target = min(POW_LIMIT, ((avg * elapsed) & UINT256_MASK) // 1800)
+    assert target > 0, "zero DGW target"
+    return compact_target(target)
+
 
 def solve_garlicoin(block):
     # Core's regtest GetPoWHash calls scrypt_N_1_1_256(..., 10),
@@ -69,14 +107,22 @@ class MLDSA65Regtest(BitcoinTestFramework):
         pub = fixture("--regtest-pubkey")
         assert_equal(len(pub), 1952)
         script = CScript([OP_1, hashlib.sha256(pub).digest()])
-        clock = int(time.time()) - 600
+        # Keep the entire synthetic chain in the past, with enough spacing
+        # to limit unnecessary DGW difficulty increases.
+        clock = int(time.time()) - (HEIGHT + 10) * BLOCK_SPACING
+        headers = {}
 
         def block(parent, height, txs=(), nonce=0):
-            b = create_block(int(parent, 16), create_coinbase(height), clock + height)
+            b = create_block(int(parent, 16), create_coinbase(height), clock + height * BLOCK_SPACING)
+            b.nBits = next_bits(height, parent, headers)
             b.nVersion = 0x20000000
+            # This fixed synthetic history is an explicit DGW boundary check.
+            if height == 46:
+                assert_equal(b.nBits, 0x1f1c7b82)
             b.vtx.extend(txs)
             add_witness_commitment(b, nonce)
             solve_garlicoin(b)
+            headers[b.hash] = b
             return b
 
         def accept(node, b):
@@ -95,6 +141,8 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert_equal(parent, legacy.getbestblockhash())
         first = None
         for height in range(1, 102):
+            if height in (1, 45, 46, 60, 80, 101):
+                self.log.info("Building funding chain at height %d", height)
             b = block(parent, height)
             accept(activated, b)
             accept(legacy, b)
