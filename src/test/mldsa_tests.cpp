@@ -262,8 +262,38 @@ static void MalformedInputs()
 
 void RunAddressTests();
 
+// Synthetic key for the isolated functional test only; never use for funds.
+static int RegtestFixture(const std::string& command, const char* message)
+{
+    Seed seed{};
+    seed.fill(0x42);
+    Key key = FromSeed(seed);
+    Require(bool(key), "regtest fixture key");
+    auto print = [](const unsigned char* bytes, std::size_t len) {
+        const char* hex = "0123456789abcdef";
+        for (std::size_t i = 0; i < len; ++i)
+            std::cout << hex[bytes[i] >> 4] << hex[bytes[i] & 15];
+        std::cout << '\n';
+    };
+    if (command == "--regtest-pubkey") {
+        PublicKey pub{};
+        Require(ExportPublic(key, pub), "fixture pubkey");
+        print(pub.data(), pub.size());
+    } else {
+        const auto digest = Hex<32>(message);
+        Signature sig{};
+        Require(Sign(key, digest.data(), digest.size(), sig), "fixture signature");
+        print(sig.data(), sig.size());
+    }
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--regtest-pubkey")
+        return RegtestFixture(argv[1], nullptr);
+    if (argc == 3 && std::string(argv[1]) == "--regtest-sign")
+        return RegtestFixture(argv[1], argv[2]);
     Require(argc == 4, "usage: mldsa_tests KEYGEN SIGGEN SIGVER");
     Smoke();
     KeygenKats(argv[1]);

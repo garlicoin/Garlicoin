@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Garlicoin Core developers
+# Distributed under the MIT software license, see COPYING.
+"""Opt-in block-only research: never use the public fixture key for real funds."""
+import copy
+import hashlib
+import os
+import struct
+import subprocess
+import time
+
+from test_framework.blocktools import create_block, create_coinbase, create_transaction, add_witness_commitment
+from test_framework.messages import COIN, CTxInWitness, hash256, ser_string
+from test_framework.script import CScript, OP_1, OP_TRUE
+from test_framework.test_framework import BitcoinTestFramework
+from test_framework.util import assert_equal
+
+DOMAIN = b"Garlicoin/PQ/ML-DSA-65/regtest/v1"
+HEIGHT = 105
+
+def fixture(*args):
+    return bytes.fromhex(subprocess.check_output([os.environ["GRLC_PQ_FIXTURE_SIGNER"], *args], text=True).strip())
+
+def digest(tx, i, script, amount):
+    # Independent byte-level serialization of the experimental sighash.
+    inner = hash256(
+        struct.pack("<i", tx.nVersion)
+        + hash256(b"".join(v.prevout.serialize() for v in tx.vin))
+        + hash256(b"".join(struct.pack("<I", v.nSequence) for v in tx.vin))
+        + tx.vin[i].prevout.serialize()
+        + ser_string(bytes(script))
+        + struct.pack("<qI", amount, tx.vin[i].nSequence)
+        + hash256(b"".join(v.serialize() for v in tx.vout))
+        + struct.pack("<II", tx.nLockTime, 1)
+    )
+    return hash256(ser_string(DOMAIN) + inner)
+
+class MLDSA65Regtest(BitcoinTestFramework):
+    def set_test_params(self):
+        self.num_nodes = 2
+        self.setup_clean_chain = True
+        self.extra_args = [["-regtestmldsaheight=105", "-assumevalid=0", "-par=1"],
+                           ["-assumevalid=0", "-par=1"]]
+
+    def setup_network(self):
+        # Do not connect: node 1 is an unactivated comparator, not a peer.
+        self.setup_nodes()
+
+    def run_test(self):
+        activated, legacy = self.nodes
+        pub = fixture("--regtest-pubkey")
+        assert_equal(len(pub), 1952)
+        script = CScript([OP_1, hashlib.sha256(pub).digest()])
+        clock = int(time.time()) - 600
+
+        def block(parent, height, txs=(), nonce=0):
+            b = create_block(int(parent, 16), create_coinbase(height), clock + height)
+            b.nVersion = 0x20000000
+            b.vtx.extend(txs)
+            add_witness_commitment(b, nonce)
+            b.solve()
+            return b
+
+        def accept(node, b):
+            assert_equal(node.submitblock(b.serialize(with_witness=True).hex()), None)
+            assert_equal(node.getbestblockhash(), b.hash)
+
+        def reject(node, b):
+            before = node.getbestblockhash()
+            result = node.submitblock(b.serialize(with_witness=True).hex())
+            assert result is not None, "invalid PQ spend accepted"
+            assert_equal(node.getbestblockhash(), before)
+            assert "script" in result.lower() or "checksig" in result.lower(), result
+
+        parent = activated.getbestblockhash()
+        assert_equal(parent, legacy.getbestblockhash())
+        first = None
+        for height in range(1, 102):
+            b = block(parent, height)
+            accept(activated, b)
+            accept(legacy, b)
+            if height == 1:
+                first = b.vtx[0]
+            parent = b.hash
+
+        # Mature synthetic coinbase, two v1/32 outputs, block-only funding.
+        funding = create_transaction(first, 0, b"", 24 * COIN, script)
+        funding.vout.append(copy.deepcopy(funding.vout[0]))
+        funding.rehash()
+        b = block(parent, 102, [funding])
+        accept(activated, b)
+        accept(legacy, b)
+        parent = b.hash
+        b = block(parent, 103)
+        accept(activated, b)
+        accept(legacy, b)
+        before_boundary = b.hash
+
+        def spend(index, signed):
+            tx = create_transaction(funding, index, b"", 23 * COIN, CScript([OP_TRUE]))
+            if signed:
+                signature = fixture("--regtest-sign", digest(tx, 0, script, 24 * COIN).hex())
+                assert_equal(len(signature), 3309)
+                tx.wit.vtxinwit = [CTxInWitness()]
+                tx.wit.vtxinwit[0].scriptWitness.stack = [signature, pub]
+            return tx
+
+        pre = block(before_boundary, HEIGHT - 1, [spend(0, False)])
+        accept(activated, pre)
+        accept(legacy, pre)
+        unsigned = block(pre.hash, HEIGHT, [spend(1, False)], 1)
+        reject(activated, unsigned)
+        accept(legacy, unsigned)
+        legacy.invalidateblock(unsigned.hash)
+
+        valid_tx = spend(1, True)
+        bad_sig = copy.deepcopy(valid_tx)
+        sig = bad_sig.wit.vtxinwit[0].scriptWitness.stack[0]
+        bad_sig.wit.vtxinwit[0].scriptWitness.stack[0] = bytes([sig[0] ^ 1]) + sig[1:]
+        reject(activated, block(pre.hash, HEIGHT, [bad_sig], 2))
+        bad_output = copy.deepcopy(valid_tx)
+        bad_output.vout[0].nValue -= 1
+        bad_output.rehash()
+        reject(activated, block(pre.hash, HEIGHT, [bad_output], 3))
+        valid = block(pre.hash, HEIGHT, [valid_tx], 4)
+        accept(activated, valid)
+        accept(legacy, valid)
+
+        activated.invalidateblock(valid.hash)
+        activated.invalidateblock(pre.hash)
+        assert_equal(activated.getbestblockhash(), before_boundary)
+        alt = block(before_boundary, HEIGHT - 1, [spend(1, False)], 5)
+        accept(activated, alt)
+        reject(activated, block(alt.hash, HEIGHT, [spend(0, False)], 6))
+        accept(activated, block(alt.hash, HEIGHT, [spend(0, True)], 7))
+        self.log.info("ML-DSA-65 block activation, valid spend, invalid spends and activation-boundary rewind passed")
+
+if __name__ == "__main__":
+    MLDSA65Regtest().main()

@@ -899,6 +899,14 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
             scriptVerifyFlags = gArgs.GetArg("-promiscuousmempoolflags", scriptVerifyFlags);
         }
 
+        // Block-only experimental phase. Even a permissive regtest
+        // mempool flag override must not relay/mine unknown-witness spends.
+        scriptVerifyFlags &= ~SCRIPT_VERIFY_MLDSA65;
+        if (chainparams.GetConsensus().MLDSA65Height >= 0) {
+            scriptVerifyFlags |= SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS |
+                                 SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM;
+        }
+
         // Check against previous transactions
         // This is done last to help prevent CPU exhaustion denial-of-service attacks.
         PrecomputedTransactionData txdata(tx);
@@ -1769,6 +1777,9 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consens
     if (IsWitnessEnabled(pindex->pprev, consensusparams)) {
         flags |= SCRIPT_VERIFY_WITNESS;
         flags |= SCRIPT_VERIFY_NULLDUMMY;
+        if (consensusparams.MLDSA65Height >= 0 && pindex->nHeight >= consensusparams.MLDSA65Height) {
+            flags |= SCRIPT_VERIFY_MLDSA65;
+        }
     }
 
     return flags;
@@ -1904,6 +1915,8 @@ bool CChainState::ConnectBlock(const CBlock& block, CValidationState& state, CBl
 
     // Get the script flags for this block
     unsigned int flags = GetBlockScriptFlags(pindex, chainparams.GetConsensus());
+    // Never skip experimental signature checks using assumevalid.
+    if (flags & SCRIPT_VERIFY_MLDSA65) fScriptChecks = true;
 
     int64_t nTime2 = GetTimeMicros(); nTimeForks += nTime2 - nTime1;
     LogPrint(BCLog::BENCH, "    - Fork checks: %.2fms [%.2fs (%.2fms/blk)]\n", MILLI * (nTime2 - nTime1), nTimeForks * MICRO, nTimeForks * MILLI / nBlocksTotal);

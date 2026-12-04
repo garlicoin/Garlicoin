@@ -104,3 +104,55 @@ Before consensus implementation: inspect CI results; complete independent
 ML-DSA differential verification and review provider/secret-memory handling;
 specify canonical witness structure, transaction digest and validation
 cost rules. No activation or release approved.
+
+## Fourth increment — opt-in regtest block consensus prototype
+
+Address validation passed in run 47313631581 on all five target platforms.
+This experiment adds internal flag SCRIPT_VERIFY_MLDSA65, selected only
+for a regtest chain explicitly started with -regtestmldsaheight=<height>
+(default disabled). Use disposable isolated regtest datadirs and never
+change this setting on an existing experimental chain. Mainnet and testnet
+parameters stay disabled. Normal regtest remains unchanged by default.
+
+Research specification (not a mainnet proposal):
+
+- Native witness v1, exactly 32-byte SHA256(raw ML-DSA-65 public key).
+- Empty scriptSig; exactly two witness items: raw signature (3309 bytes),
+  then raw public key (1952 bytes). No appended sighash byte or optional
+  fields. Verify the SHA256 commitment before verifying the signature.
+- Fixed SIGHASH_ALL only. Inner digest is BIP143 double SHA256 using the
+  actual native witness scriptPubKey as scriptCode and current prevout
+  amount. Outer digest is double SHA256 of CompactSize-prefixed ASCII
+  "Garlicoin/PQ/ML-DSA-65/regtest/v1" followed by the 32 raw inner digest
+  bytes (not reversed display hex). Pure ML-DSA, empty context, signs the
+  outer digest bytes. All input outpoints/sequences and outputs are bound
+  via BIP143, as are the current input's amount/script and locktime.
+  Other inputs' amounts/scripts are not separately committed; their
+  outpoints commit to previous transactions. Review this design before
+  production, including cross-network replay and signing-device concerns.
+- Native-only: reject P2SH-wrapped v1/32 programs under the experiment flag.
+  Other witness versions/program lengths and legacy rules stay unchanged.
+- Preliminary conservative 1000 sigop cost units per v1/32 input under
+  this flag, hence at most 80 per block before other sigops/weight.
+  Benchmark before any production parameter selection. Legacy stack size
+  and block weight remain unchanged. No PQ signature cache added; existing
+  full-script cache keys already include the flag and witness hash.
+- Block validation only. Experimental nodes retain the unknown-witness
+  spend relay policy even when promiscuous mempool flags are specified.
+  No wallet, RPC, Bech32m recipient acceptance, mining-template admission
+  or public libbitcoinconsensus API changes. Raw synthetic blocks only.
+- Script checks cannot be skipped by assumevalid for active blocks.
+
+Automated tests: direct interpreter tests check valid and invalid spends,
+amount/output/sequence/locktime mutation, key/signature mutation, witness
+arity, old-vs-new flags and sigop accounting. Functional test constructs
+independently serialized digests and submits real synthetic regtest blocks
+to two isolated nodes (same build, one opt-in and one disabled). Checks
+preactivation unsigned spend, activation at 105, rejection and acceptance
+of blocks, and rewind across activation. This comparator is not an actual
+0.18.6 binary. Linux x86_64 runs Core tests; standalone crypto/address tests
+remain on all five platforms. This increment must pass CI before further
+integration. Independent crypto implementation comparison, provider
+configuration/isolation and secret memory review, benchmarks/fuzzing,
+full mempool and real legacy-node compatibility, and third-party review
+are still pending. No mainnet activation or version bump.

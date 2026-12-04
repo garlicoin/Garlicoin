@@ -151,6 +151,23 @@ jobs:
           make -j2 -C src test/test_garlicoin
           src/test/test_garlicoin --run_test=bech32_tests
           src/test/test_garlicoin --run_test=base58_tests
+          src/test/test_garlicoin --run_test=script_tests/mldsa65_regtest_rules
+
+      - name: Install functional PoW test dependency
+        if: matrix.label == 'linux-x86_64'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run isolated regtest block activation tests
+        if: matrix.label == 'linux-x86_64'
+        env:
+          GARLICOIN_SCRYPT: '1'
+        run: |
+          set -euo pipefail
+          python -m pip install litecoin-scrypt==1.0.2
+          export GRLC_PQ_FIXTURE_SIGNER="$PWD/pq-bin/mldsa-tests"
+          python test/functional/feature_mldsa65_regtest.py --srcdir="$PWD/src"
 
       - name: Upload Windows test executable and public fixtures
         if: matrix.label == 'windows-cross-build'

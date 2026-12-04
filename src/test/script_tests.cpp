@@ -5,6 +5,8 @@
 #include <test/data/script_tests.json.h>
 
 #include <core_io.h>
+#include <crypto/mldsa.h>
+#include <script/interpreter.h>
 #include <key.h>
 #include <keystore.h>
 #include <script/script.h>
@@ -1477,6 +1479,64 @@ BOOST_AUTO_TEST_CASE(script_can_append_self)
     d = CScript() << ParseHex(hex) << OP_CHECKSIG << ParseHex(hex) << OP_CHECKSIG;
     s += s;
     BOOST_CHECK(s == d);
+}
+
+BOOST_AUTO_TEST_CASE(mldsa65_regtest_rules)
+{
+    auto key = mldsa65::Generate();
+    mldsa65::PublicKey pub{};
+    mldsa65::KeyHash commitment{};
+    BOOST_REQUIRE(bool(key));
+    BOOST_REQUIRE(mldsa65::ExportPublic(key, pub));
+    BOOST_REQUIRE(mldsa65::PublicKeyHash(pub, commitment));
+    const std::vector<unsigned char> program(commitment.begin(), commitment.end());
+    const CScript output = CScript() << OP_1 << program;
+    const unsigned int legacy = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS;
+    const unsigned int active = legacy | SCRIPT_VERIFY_MLDSA65;
+    const CMutableTransaction funding = BuildCreditingTransaction(output, 100000);
+    CScriptWitness witness;
+    CMutableTransaction spend = BuildSpendingTransaction(CScript(), witness, funding);
+    const auto digest = MLDSA65SignatureHash(program, CTransaction(spend), 0, 100000);
+    mldsa65::Signature sig{};
+    BOOST_REQUIRE(mldsa65::Sign(key, digest.begin(), digest.size(), sig));
+    witness.stack = {{sig.begin(), sig.end()}, {pub.begin(), pub.end()}};
+    spend.vin[0].scriptWitness = witness;
+    auto verify = [&](const CMutableTransaction& mtx, unsigned int flags, CAmount amount) {
+        const CTransaction tx(mtx);
+        return VerifyScript(tx.vin[0].scriptSig, output, &tx.vin[0].scriptWitness, flags,
+                            TransactionSignatureChecker(&tx, 0, amount));
+    };
+    BOOST_CHECK(verify(spend, active, 100000));
+    BOOST_CHECK(!verify(spend, active, 99999));
+    BOOST_CHECK(!verify(spend, legacy | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM, 100000));
+    BOOST_CHECK_EQUAL(CountWitnessSigOps(CScript(), output, &witness, legacy), 0);
+    BOOST_CHECK_EQUAL(CountWitnessSigOps(CScript(), output, &witness, active), MLDSA65_SIGOP_COST);
+    CMutableTransaction changed(spend);
+    changed.vout[0].nValue--;
+    BOOST_CHECK(!verify(changed, active, 100000));
+    changed = spend;
+    changed.nLockTime++;
+    BOOST_CHECK(!verify(changed, active, 100000));
+    changed = spend;
+    changed.vin[0].nSequence--;
+    BOOST_CHECK(!verify(changed, active, 100000));
+    changed = spend;
+    changed.vin[0].scriptWitness.stack[0][0] ^= 1;
+    BOOST_CHECK(!verify(changed, active, 100000));
+    changed = spend;
+    changed.vin[0].scriptWitness.stack[1][0] ^= 1;
+    BOOST_CHECK(!verify(changed, active, 100000));
+    changed = spend;
+    changed.vin[0].scriptWitness.stack.push_back({});
+    BOOST_CHECK(!verify(changed, active, 100000));
+    changed = spend;
+    changed.vin[0].scriptWitness.stack.clear();
+    BOOST_CHECK(verify(changed, legacy, 100000));
+    BOOST_CHECK(!verify(changed, active, 100000));
+    const CScript future = CScript() << OP_2 << program;
+    const CTransaction tx(changed);
+    BOOST_CHECK(VerifyScript(CScript(), future, &tx.vin[0].scriptWitness, active,
+                            TransactionSignatureChecker(&tx, 0, 100000)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

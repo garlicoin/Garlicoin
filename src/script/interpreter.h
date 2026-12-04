@@ -111,6 +111,9 @@ enum
     // Public keys in segregated witness scripts must be compressed
     //
     SCRIPT_VERIFY_WITNESS_PUBKEYTYPE = (1U << 15),
+
+    // Experimental regtest-only native witness v1/32 rule.
+    SCRIPT_VERIFY_MLDSA65 = (1U << 16),
 };
 
 bool CheckSignatureEncoding(const std::vector<unsigned char> &vchSig, unsigned int flags, ScriptError* serror);
@@ -131,10 +134,24 @@ enum SigVersion
 
 uint256 SignatureHash(const CScript &scriptCode, const CTransaction& txTo, unsigned int nIn, int nHashType, const CAmount& amount, SigVersion sigversion, const PrecomputedTransactionData* cache = nullptr);
 
+// Experimental fixed SIGHASH_ALL, domain-separated from legacy and other networks.
+uint256 MLDSA65SignatureHash(const std::vector<unsigned char>& program,
+                             const CTransaction& txTo, unsigned int nIn,
+                             const CAmount& amount, const PrecomputedTransactionData* cache = nullptr);
+
+static constexpr unsigned int MLDSA65_SIGOP_COST = 1000;
+
 class BaseSignatureChecker
 {
 public:
     virtual bool CheckSig(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const
+    {
+        return false;
+    }
+
+    virtual bool CheckMLDSA65(const std::vector<unsigned char>& signature,
+                             const std::vector<unsigned char>& pubkey,
+                             const std::vector<unsigned char>& program) const
     {
         return false;
     }
@@ -167,6 +184,9 @@ public:
     TransactionSignatureChecker(const CTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn) : txTo(txToIn), nIn(nInIn), amount(amountIn), txdata(nullptr) {}
     TransactionSignatureChecker(const CTransaction* txToIn, unsigned int nInIn, const CAmount& amountIn, const PrecomputedTransactionData& txdataIn) : txTo(txToIn), nIn(nInIn), amount(amountIn), txdata(&txdataIn) {}
     bool CheckSig(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override;
+    bool CheckMLDSA65(const std::vector<unsigned char>& signature,
+                     const std::vector<unsigned char>& pubkey,
+                     const std::vector<unsigned char>& program) const override;
     bool CheckLockTime(const CScriptNum& nLockTime) const override;
     bool CheckSequence(const CScriptNum& nSequence) const override;
 };
