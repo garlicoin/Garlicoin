@@ -449,28 +449,67 @@ bool CWallet::SignPQInput(const CTransaction& tx, unsigned int nIn, const CTxOut
                         TransactionSignatureChecker(&tx, nIn, prevout.nValue));
 }
 
+bool CWallet::LoadPQNextIndex(uint32_t next)
+{
+    LOCK(cs_wallet);
+    if (nPQNextIndex != 0 || next == 0 || next > PQ_MAX_KEYS) return false;
+    nPQNextIndex = next;
+    return true;
+}
+
+bool CWallet::ValidPQIndex() const
+{
+    LOCK(cs_wallet);
+    if (nWalletVersion == FEATURE_PQ_DETERMINISTIC)
+        return nPQNextIndex > 0 && nPQNextIndex <= PQ_MAX_KEYS && mapPQKeys.size() >= nPQNextIndex;
+    return nPQNextIndex == 0;
+}
+
+uint32_t CWallet::GetPQNextIndex() const
+{
+    LOCK(cs_wallet);
+    return nPQNextIndex;
+}
+
+bool CWallet::RecoverPQKeys(uint32_t count)
+{
+    LOCK2(cs_main, cs_wallet);
+    if (!PQWalletActive() || !IsCrypted() || IsLocked() || count > PQ_MAX_KEYS ||
+        (count > nPQNextIndex && count - nPQNextIndex > PQ_RECOVERY_BATCH)) return false;
+    // Each child commits independently. Retry resumes at the committed
+    // counter, never rolls it back.
+    while (nPQNextIndex < count) {
+        uint256 id;
+        if (!GeneratePQKey(id)) return false;
+    }
+    return true;
+}
+
 bool CWallet::GeneratePQKey(uint256& id)
 {
     LOCK(cs_wallet);
     if (Params().GetConsensus().MLDSA65Height < 0 || !IsCrypted() || IsLocked() ||
-        nWalletVersion > FEATURE_PQ_EXPERIMENT) return false;
-    auto key = mldsa65::Generate();
+        nWalletVersion > FEATURE_PQ_DETERMINISTIC || nPQNextIndex >= PQ_MAX_KEYS) return false;
+    CKeyingMaterial plain;
+    if (!DerivePQSeed(nPQNextIndex, plain) || plain.size() != mldsa65::SEED_SIZE) return false;
     ScopedPQSeed seed;
+    std::copy(plain.begin(), plain.end(), seed.value.begin());
+    auto key = mldsa65::FromSeed(seed.value);
     mldsa65::PublicKey pub{};
     mldsa65::KeyHash commitment{};
-    if (!key || !mldsa65::ExportSeed(key, seed.value) || !mldsa65::ExportPublic(key, pub) ||
+    if (!key || !mldsa65::ExportPublic(key, pub) ||
         !mldsa65::PublicKeyHash(pub, commitment)) return false;
     std::copy(commitment.begin(), commitment.end(), id.begin());
     if (mapPQKeys.count(id)) return false;
-    const CKeyingMaterial plain(seed.value.begin(), seed.value.end());
     std::vector<unsigned char> encrypted;
     if (!WrapPQSeed(id, plain, encrypted)) return false;
-    // Do not return an address until both key and downgrade guard are
-    // durably committed in one database transaction.
+    // Atomically persist key, counter and downgrade guard before returning
+    // an address. Old random records remain unchanged.
     CWalletDB db(*dbw);
-    if (!db.WritePQKey(id, encrypted)) return false;
+    if (!db.WritePQKey(id, encrypted, nPQNextIndex + 1)) return false;
     mapPQKeys.emplace(id, std::move(encrypted));
-    LoadMinVersion(FEATURE_PQ_EXPERIMENT);
+    ++nPQNextIndex;
+    LoadMinVersion(FEATURE_PQ_DETERMINISTIC);
     return true;
 }
 

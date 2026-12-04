@@ -345,6 +345,26 @@ CKeyingMaterial PQWrappingKey(const CKeyingMaterial& master)
 using CipherContext = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
 }
 
+// Versioned PRF from the random encryption master, not the passphrase
+// or an EC key. Master is stable across passphrase changes.
+bool CCryptoKeyStore::DerivePQSeed(uint32_t index, CKeyingMaterial& seed) const
+{
+    LOCK(cs_KeyStore);
+    CKeyingMaterial empty;
+    seed.swap(empty);
+    if (!IsCrypted() || vMasterKey.size() != 32) return false;
+    static const unsigned char domain[] = "Garlicoin/wallet/ML-DSA-65/derive/regtest/v1";
+    const unsigned char child[4] = {
+        static_cast<unsigned char>(index >> 24), static_cast<unsigned char>(index >> 16),
+        static_cast<unsigned char>(index >> 8), static_cast<unsigned char>(index)
+    };
+    CKeyingMaterial result(32);
+    CHMAC_SHA256(vMasterKey.data(), vMasterKey.size())
+        .Write(domain, sizeof(domain)-1).Write(child, sizeof(child)).Finalize(result.data());
+    seed.swap(result);
+    return true;
+}
+
 bool CCryptoKeyStore::WrapPQSeed(const uint256& id, const CKeyingMaterial& seed,
                                   std::vector<unsigned char>& record) const
 {

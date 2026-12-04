@@ -161,7 +161,7 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
     }
     if (address_type == OUTPUT_TYPE_MLDSA65)
         QMessageBox::information(this, tr("Experimental ML-DSA-65"),
-            tr("Back up wallet.dat after generating this address and after spending PQ coins with fresh change. Use only disposable regtest funds."));
+            tr("Keep encrypted wallet.dat backups and the PQ next index. Restoring an older backup requires recoverpqkeys and rescanblockchain before issuing addresses or spending. Use only disposable regtest funds."));
     SendCoinsRecipient info(address, label,
         ui->reqAmount->value(), ui->reqMessage->text());
     ReceiveRequestDialog *dialog = new ReceiveRequestDialog(this);

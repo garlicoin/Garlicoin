@@ -128,6 +128,7 @@ BOOST_AUTO_TEST_CASE(pq_seed_authenticated_encryption)
     struct PQTestStore : CCryptoKeyStore {
         using CCryptoKeyStore::EncryptKeys;
         using CCryptoKeyStore::Unlock;
+        using CCryptoKeyStore::DerivePQSeed;
         using CCryptoKeyStore::WrapPQSeed;
         using CCryptoKeyStore::UnwrapPQSeed;
     } store;
@@ -140,6 +141,13 @@ BOOST_AUTO_TEST_CASE(pq_seed_authenticated_encryption)
     BOOST_CHECK(!store.WrapPQSeed(id, seed, record));
     BOOST_REQUIRE(store.EncryptKeys(master));
     BOOST_REQUIRE(store.Unlock(master));
+    CKeyingMaterial derived;
+    BOOST_REQUIRE(store.DerivePQSeed(0, derived));
+    BOOST_CHECK(HexStr(derived.begin(), derived.end()) == "efa6ea76d0269243a9e1723cccf57cfb566d249fbfc7251f66191ce64e036461");
+    BOOST_REQUIRE(store.DerivePQSeed(1, derived));
+    BOOST_CHECK(HexStr(derived.begin(), derived.end()) == "a04a62c809017474acfc4641951f9476a8bf839ab2360d5f72e5c7e6a45d4f91");
+    BOOST_REQUIRE(store.DerivePQSeed(256, derived));
+    BOOST_CHECK(HexStr(derived.begin(), derived.end()) == "3f9a36cc5d3bbbf07589e4b919d861890cefca6a9b2d470343efc0fcd75f34cb");
     BOOST_REQUIRE(store.WrapPQSeed(id, seed, record));
     BOOST_REQUIRE_EQUAL(record.size(), 60);
     BOOST_REQUIRE(store.WrapPQSeed(id, seed, second));
@@ -159,6 +167,8 @@ BOOST_AUTO_TEST_CASE(pq_seed_authenticated_encryption)
     short_record.pop_back();
     BOOST_CHECK(!store.UnwrapPQSeed(id, short_record, decoded));
     BOOST_REQUIRE(store.Lock());
+    BOOST_CHECK(!store.DerivePQSeed(0, derived));
+    BOOST_CHECK(derived.empty());
     BOOST_CHECK(!store.UnwrapPQSeed(id, record, decoded));
     BOOST_CHECK(!store.WrapPQSeed(id, seed, second));
     BOOST_REQUIRE(store.Unlock(master));

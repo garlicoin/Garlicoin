@@ -336,3 +336,43 @@ threads; the per-block guard requests shutdown after the queue controller
 drains the jobs (including early returns). Inline checks stop directly.
 Tests additionally exercise the synchronous mempool error path before the
 parallel block path, and verify failure logs for each individual attempt.
+
+
+## PQ-02 — deterministic encrypted-wallet recovery (research only)
+
+New keys supersede random-only generation above. Derive a 32-byte seed
+as HMAC-SHA256(master, ASCII "Garlicoin/wallet/ML-DSA-65/derive/regtest/v1"
+|| uint32_be(index)), without a NUL delimiter. Master is the existing
+random 32-byte wallet encryption master, not a passphrase or EC key.
+One sequence covers receive and change. Domain differs from wrapping.
+The master persists across passphrase changes. An encrypted backup
+before the first PQ address can recover later deterministic keys;
+a backup before encryption cannot. Compromise of the master compromises
+all derived keys. Existing KDF and memory handling need release review.
+
+Persist the existing AES-GCM record, next exclusive counter
+(pqnext65v1), and experimental minimum wallet version 180701 in one
+synchronous BDB commit. Existing 180700 wallets and random keys stay
+readable without rewriting. Earlier binaries reject the new marker.
+Old random keys cannot be reconstructed; preserve their original
+backups. Basic counter integrity checks do not replace PQ-08 fault,
+missing-record and salvage tests.
+
+Restore encrypted wallet.dat, unlock with its backup-time passphrase,
+call recoverpqkeys COUNT (exclusive prefix [0,COUNT)), then
+rescanblockchain 0 with complete block data. Record pq_next_index from
+getwalletinfo separately; include ALL issued keys, even unused receive
+and change addresses. This is explicit range recovery, not automatic
+gap discovery. Do not generate or spend before recovery and rescan,
+or a restored counter may cause address reuse. Up to 1024 additional
+keys per call, 10000 total in this experiment; retry resumes, lower or
+equal count is idempotent and never rolls back. Pruned history may
+require another node. Labels and off-chain metadata are not recovered.
+Retain regular encrypted backups. No seed export or mainnet support.
+
+Tests include HMAC vectors, locked-wallet refusal, pre-PQ encrypted
+backup restore, later receive and automatic change, passphrase change,
+batch/idempotence, rescan, UTXO and balance equality, restart and spend.
+Production automatic discovery/keypool/GUI recovery, independent
+review, fault injection and migration validation remain open.
+No consensus, activation or client version change.

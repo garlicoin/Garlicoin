@@ -171,6 +171,28 @@ static UniValue getpqaddressinfo(const JSONRPCRequest& request)
     return out;
 }
 
+static UniValue recoverpqkeys(const JSONRPCRequest& request)
+{
+    CWallet* const wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error("recoverpqkeys count\nExperimental regtest only. Restore deterministic prefix [0,count) from an encrypted wallet backup. Include unused receive/change keys. Advance at most 1024 per call (maximum 10000). Then run rescanblockchain 0 before spending or issuing addresses. Old random keys require their original backup.");
+    LOCK2(cs_main, wallet->cs_wallet);
+    EnsurePQWalletActive(wallet, true);
+    const int64_t count = request.params[0].get_int64();
+    const uint32_t before = wallet->GetPQNextIndex();
+    if (count < 1 || count > CWallet::PQ_MAX_KEYS ||
+        (count > before && count - before > CWallet::PQ_RECOVERY_BATCH))
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid PQ recovery prefix or batch size");
+    if (!wallet->RecoverPQKeys(static_cast<uint32_t>(count)))
+        throw JSONRPCError(RPC_WALLET_ERROR, "PQ recovery failed; completed keys remain persisted, retry the same prefix");
+    UniValue out(UniValue::VOBJ);
+    out.pushKV("next_index", static_cast<int64_t>(wallet->GetPQNextIndex()));
+    out.pushKV("restored", static_cast<int64_t>(wallet->GetPQNextIndex() - before));
+    out.pushKV("rescan_required", true);
+    return out;
+}
+
 static UniValue signpqrawtransaction(const JSONRPCRequest& request)
 {
     CWallet* const wallet = GetWalletForJSONRPCRequest(request);
@@ -232,7 +254,7 @@ UniValue getnewaddress(const JSONRPCRequest& request)
             "\nArguments:\n"
             "1. \"account\"        (string, optional) DEPRECATED. The account name for the address to be linked to. If not provided, the default account \"\" is used. It can also be set to the empty string \"\" to represent the default account. The account does not need to exist, it will be created if there is no account by the given name.\n"
             "2. \"address_type\"   (string, optional) The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\". Default is set by -addresstype.\n"
-            "   Experimental mldsa65 is available only in encrypted unlocked active opt-in regtest wallets; back up wallet.dat after each generated key and PQ change transaction.\n"
+            "   Experimental mldsa65 is available only in encrypted unlocked active opt-in regtest wallets; keep encrypted wallet backups and the PQ next index; after restoring an older backup use recoverpqkeys and rescanblockchain before issuing addresses or spending.\n"
             "\nResult:\n"
             "\"address\"    (string) The new garlicoin address\n"
             "\nExamples:\n"
@@ -2894,6 +2916,8 @@ UniValue getwalletinfo(const JSONRPCRequest& request)
     obj.push_back(Pair("unconfirmed_balance", ValueFromAmount(pwallet->GetUnconfirmedBalance())));
     obj.push_back(Pair("immature_balance",    ValueFromAmount(pwallet->GetImmatureBalance())));
     obj.push_back(Pair("txcount",       (int)pwallet->mapWallet.size()));
+    if (Params().GetConsensus().MLDSA65Height >= 0)
+        obj.push_back(Pair("pq_next_index", static_cast<int64_t>(pwallet->GetPQNextIndex())));
     obj.push_back(Pair("keypoololdest", pwallet->GetOldestKeyPoolTime()));
     obj.push_back(Pair("keypoolsize", (int64_t)kpExternalSize));
     CKeyID masterKeyID = pwallet->GetHDChain().masterKeyID;
@@ -3654,6 +3678,7 @@ static const CRPCCommand commands[] =
     { "wallet",             "getbalance",               &getbalance,               {"account","minconf","include_watchonly"} },
     { "wallet",             "getnewaddress",            &getnewaddress,            {"account","address_type"} },
     { "wallet",             "getpqaddressinfo",         &getpqaddressinfo,         {"address"} },
+    { "wallet",             "recoverpqkeys",            &recoverpqkeys,            {"count"} },
     { "wallet",             "signpqrawtransaction",     &signpqrawtransaction,     {"hexstring"} },
     { "wallet",             "getrawchangeaddress",      &getrawchangeaddress,      {"address_type"} },
     { "wallet",             "getreceivedbyaccount",     &getreceivedbyaccount,     {"account","minconf"} },

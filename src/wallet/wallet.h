@@ -99,6 +99,7 @@ enum WalletFeature
 
     // Experimental wallet format; old 0.18.6 releases must refuse to open it.
     FEATURE_PQ_EXPERIMENT = 180700,
+    FEATURE_PQ_DETERMINISTIC = 180701,
 
     FEATURE_LATEST = FEATURE_COMPRPUBKEY // HD is optional, use FEATURE_COMPRPUBKEY as latest version
 };
@@ -742,6 +743,7 @@ private:
     bool AddWatchOnly(const CScript& dest) override;
 
     std::map<uint256, std::vector<unsigned char>> mapPQKeys;
+    uint32_t nPQNextIndex{0};
     std::unique_ptr<CWalletDBWrapper> dbw;
 
     /**
@@ -915,6 +917,13 @@ public:
     bool PQWalletActive() const;
     bool NewPQDestination(CTxDestination& dest);
     bool SignPQInput(const CTransaction& tx, unsigned int nIn, const CTxOut& prevout, SignatureData& data) const;
+    // Bounded research sequence. Count is an exclusive prefix end.
+    static constexpr uint32_t PQ_MAX_KEYS = 10000;
+    static constexpr uint32_t PQ_RECOVERY_BATCH = 1024;
+    bool LoadPQNextIndex(uint32_t next);
+    bool ValidPQIndex() const;
+    uint32_t GetPQNextIndex() const;
+    bool RecoverPQKeys(uint32_t count);
     bool GeneratePQKey(uint256& id);
     bool GetPQKey(const uint256& id, mldsa65::Key& key) const;
     bool AddCScript(const CScript& redeemScript) override;
