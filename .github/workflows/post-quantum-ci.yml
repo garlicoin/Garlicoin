@@ -167,7 +167,13 @@ jobs:
           set -euo pipefail
           python -m pip install litecoin-scrypt==1.0.2
           export GRLC_PQ_FIXTURE_SIGNER="$PWD/pq-bin/mldsa-tests"
-          python test/functional/feature_mldsa65_regtest.py --srcdir="$PWD/src"
+          testdir="$RUNNER_TEMP/grlc-pq-regtest"
+          if ! python test/functional/feature_mldsa65_regtest.py --srcdir="$PWD/src" --tmpdir="$testdir"; then
+            if [ -d "$testdir" ]; then
+              python test/functional/combine_logs.py "$testdir" || true
+            fi
+            exit 1
+          fi
 
       - name: Upload Windows test executable and public fixtures
         if: matrix.label == 'windows-cross-build'

@@ -10,7 +10,7 @@ import subprocess
 import time
 
 from test_framework.blocktools import create_block, create_coinbase, create_transaction, add_witness_commitment
-from test_framework.messages import COIN, CTxInWitness, hash256, ser_string
+from test_framework.messages import COIN, CBlockHeader, CTxInWitness, hash256, ser_string, uint256_from_compact
 from test_framework.script import CScript, OP_1, OP_TRUE
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
@@ -35,6 +35,24 @@ def digest(tx, i, script, amount):
     )
     return hash256(ser_string(DOMAIN) + inner)
 
+def solve_garlicoin(block):
+    # Core's regtest GetPoWHash calls scrypt_N_1_1_256(..., 10),
+    # and scrypt.cpp derives N = 1 << (Nfactor + 1) = 2048.
+    # Inherited Litecoin CBlock.solve() instead uses scrypt N=1024.
+    target = uint256_from_compact(block.nBits)
+    while True:
+        header = CBlockHeader.serialize(block)
+        pow_hash = hashlib.scrypt(header, salt=header, n=2048, r=1, p=1, dklen=32)
+        value = int.from_bytes(pow_hash, "little")
+        if value <= target:
+            # Preserve the ordinary SHA256d block identifier, not the PoW hash.
+            block.rehash()
+            block.scrypt256 = value
+            return
+        block.nNonce += 1
+        assert block.nNonce <= 0xffffffff, "regtest nonce exhausted"
+
+
 class MLDSA65Regtest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 2
@@ -58,11 +76,12 @@ class MLDSA65Regtest(BitcoinTestFramework):
             b.nVersion = 0x20000000
             b.vtx.extend(txs)
             add_witness_commitment(b, nonce)
-            b.solve()
+            solve_garlicoin(b)
             return b
 
         def accept(node, b):
-            assert_equal(node.submitblock(b.serialize(with_witness=True).hex()), None)
+            result = node.submitblock(b.serialize(with_witness=True).hex())
+            assert result is None, "block %s rejected: %s" % (b.hash, result)
             assert_equal(node.getbestblockhash(), b.hash)
 
         def reject(node, b):

@@ -156,3 +156,13 @@ integration. Independent crypto implementation comparison, provider
 configuration/isolation and secret memory review, benchmarks/fuzzing,
 full mempool and real legacy-node compatibility, and third-party review
 are still pending. No mainnet activation or version bump.
+
+### Regtest PoW fixture correction
+
+Run 47316312308 passed Core compilation and focused unit tests, but the
+functional test failed with high-hash during initial block generation.
+The inherited Litecoin solver uses scrypt N=1024, whereas Garlicoin's
+regtest calls scrypt with Nfactor=10 and N=1<<(Nfactor+1)=2048.
+Use a local hashlib.scrypt N=2048, r=1, p=1 solver for the PQ functional
+test, retain SHA256d block IDs, and print combined test logs on failure.
+No Core PoW or PQ consensus rule changes. Revalidate via new CI run.
