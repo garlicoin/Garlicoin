@@ -635,3 +635,47 @@ and actual active PQ coinbase. Existing synthetic block/mempool
 boundary tests retained. Commit-time reorg, Qt interactive flows
 and deeper external miner/old-binary tests remain release validation
 items.
+
+
+## PQ-07 — resource benchmarks and bounded adversarial regression
+
+Standalone research executable supports --benchmark and --stress.
+Benchmarks use 80 distinct disposable fixtures and 21 measured batches
+after warmup: deterministic keygen plus public export/commitment,
+randomized signing, valid verification, canonical signature with wrong
+message (full verification path), short signature early reject, and
+valid verification split over 2/4 threads (includes thread creation).
+CSV-like log lines report p50/p95/max batch wall time, amortized
+microseconds per operation and throughput. These are batch statistics,
+not individual-request tail latency. Timings are informational, no
+arbitrary runner-specific pass threshold. Native Linux x86_64/ARM64,
+macOS Intel and Windows x86_64 report results; macOS ARM64 still
+temporarily omitted due to runner availability.
+
+Stress tests exercise 2048 reproducible mutations of public keys,
+signatures, messages and lengths (including oversized lengths rejected
+before access), interleaved valid controls, and 2048 valid/invalid
+verification calls across four threads. Linux ASan/UBSan runs stress
+as well as KATs; the pinned libcrypto archive itself is not instrumented.
+This bounded mutation campaign is not continuous coverage-guided fuzzing.
+
+Core unit tests exercise the real whole-transaction script execution
+cache: preactivation success cannot authorize active unsigned spends,
+valid witness cache hit, same txid with altered witness cannot hit,
+partial failure not cached, cache consumption. PQ does not use the
+ECDSA signature cache. Integrated regtest uses actual signed native
+inputs to reject 17 vs accept 16 at the mempool boundary and reject
+81 vs accept 80 at the block boundary, with elapsed RPC wall times.
+The single 80-input block transaction is intentionally nonstandard;
+its reorg must not repopulate the mempool. Existing 1000 sigop cost
+and 80000/16000 block/standard transaction limits remain unchanged.
+
+Benchmarks of isolated verification are not whole-node throughput or
+DoS proofs. Actual slow/low-memory hardware, sustained adversarial
+P2P load, provider-internal instrumentation, coverage-guided fuzzing,
+full-script-cache pressure, and a real assumevalid-enabled deep-chain
+test remain release validation items. Source review confirms enforcing
+blocks force fScriptChecks=true despite assumevalid; existing functional
+runs use -assumevalid=0 and do not exercise that optimization.
+Do not reduce resource costs based on fast CI runners. No mainnet,
+wallet format, activation or consensus changes.

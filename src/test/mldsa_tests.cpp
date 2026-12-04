@@ -11,6 +11,12 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <iomanip>
+#include <random>
+#include <thread>
 
 using namespace mldsa65;
 
@@ -269,6 +275,151 @@ static void MalformedInputs()
     std::cout << "PASS: systematic malformed inputs, startup KAT and backend failure classification\n";
 }
 
+// All benchmark keys are public disposable fixtures. No wallet access.
+struct PQSample {
+    PublicKey pub{};
+    Signature sig{};
+    std::array<unsigned char, 32> msg{};
+};
+
+static std::vector<PQSample> Samples(std::size_t count)
+{
+    std::vector<PQSample> samples(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        Seed seed{};
+        seed[0] = 0x71;
+        seed[1] = static_cast<unsigned char>(i);
+        seed[2] = static_cast<unsigned char>(i >> 8);
+        auto key = FromSeed(seed);
+        OPENSSL_cleanse(seed.data(), seed.size());
+        samples[i].msg[0] = static_cast<unsigned char>(i);
+        Require(bool(key) && ExportPublic(key, samples[i].pub) &&
+                Sign(key, samples[i].msg.data(), samples[i].msg.size(), samples[i].sig), "benchmark fixture");
+    }
+    return samples;
+}
+
+static VerifyResult CheckSample(const PQSample& x)
+{
+    return VerifyDetailed(x.pub.data(), x.pub.size(), x.msg.data(), x.msg.size(), x.sig.data(), x.sig.size());
+}
+
+// Bounded reproducible mutation campaign, not an exhaustive fuzzer.
+static void MutationStress()
+{
+    auto samples = Samples(8);
+    std::mt19937 rng(0x47524c43U);
+    for (unsigned i = 0; i < 2048; ++i) {
+        auto x = samples[i % samples.size()];
+        const unsigned mode = i % 8;
+        std::size_t pklen = x.pub.size(), siglen = x.sig.size();
+        switch (mode) {
+        case 0: x.sig[rng() % x.sig.size()] ^= (1U << (rng() % 8)); break;
+        case 1: x.pub[rng() % x.pub.size()] ^= (1U << (rng() % 8)); break;
+        case 2: x.msg[rng() % x.msg.size()] ^= (1U << (rng() % 8)); break;
+        case 3: pklen = rng() % x.pub.size(); break;
+        case 4: siglen = rng() % x.sig.size(); break;
+        case 5: siglen += 1 + rng() % 32; break;
+        case 6: pklen += 1 + rng() % 32; break;
+        case 7: for (auto& b : x.sig) b = static_cast<unsigned char>(rng()); break;
+        }
+        Require(VerifyDetailed(x.pub.data(), pklen, x.msg.data(), x.msg.size(), x.sig.data(), siglen) ==
+                VerifyResult::INVALID, "mutated input is invalid, not a local failure");
+        if (i % 64 == 0) Require(CheckSample(samples[i % samples.size()]) == VerifyResult::VALID, "valid control after mutation");
+    }
+    // Real concurrent provider calls, each with its own local EVP context
+    // and error queue. No property changes while workers are running.
+    std::atomic<bool> ok{true};
+    std::vector<std::thread> workers;
+    for (unsigned thread = 0; thread < 4; ++thread) {
+        workers.emplace_back([&, thread] {
+            for (unsigned i = 0; i < 256; ++i) {
+                auto x = samples[(i + thread) % samples.size()];
+                if (CheckSample(x) != VerifyResult::VALID) ok.store(false);
+                x.msg[0] ^= 1;
+                if (CheckSample(x) != VerifyResult::INVALID) ok.store(false);
+            }
+        });
+    }
+    for (auto& worker : workers) worker.join();
+    Require(ok.load(), "parallel valid/invalid verification");
+    std::cout << "PASS: 2048 deterministic mutations and 2048 concurrent verification calls\n";
+}
+
+template<typename F>
+static void Measure(const char* label, unsigned count, F operation)
+{
+    using Clock = std::chrono::steady_clock;
+    std::vector<double> times;
+    operation(); // warmup
+    for (unsigned round = 0; round < 21; ++round) {
+        const auto start = Clock::now();
+        operation();
+        const auto stop = Clock::now();
+        times.push_back(std::chrono::duration<double, std::micro>(stop - start).count());
+    }
+    std::sort(times.begin(), times.end());
+    const double median = times[10];
+    // nearest-rank p95 of 21 samples = 20th sorted observation.
+    std::cout << "BENCH," << label << ',' << count << ',' << std::fixed << std::setprecision(3)
+              << median << ',' << times[19] << ',' << times.back() << ','
+              << median / count << ',' << (count * 1e6 / median) << '\n';
+}
+
+static void Benchmarks()
+{
+    auto samples = Samples(80);
+    auto wrong = samples;
+    for (auto& x : wrong) x.msg[0] ^= 1;
+    std::cout << "BENCH_HEADER,case,operations_per_batch,p50_batch_us,p95_batch_us,max_batch_us,p50_amortized_us,operations_per_second\n";
+    Measure("keygen_public_commitment", 80, [&] {
+        for (unsigned i = 0; i < 80; ++i) {
+            Seed seed{};
+            seed[0] = static_cast<unsigned char>(i);
+            auto key = FromSeed(seed);
+            OPENSSL_cleanse(seed.data(), seed.size());
+            PublicKey pub{};
+            KeyHash hash{};
+            Require(bool(key) && ExportPublic(key, pub) && PublicKeyHash(pub, hash), "bench keygen");
+        }
+    });
+    Seed seed{};
+    auto key = FromSeed(seed);
+    OPENSSL_cleanse(seed.data(), seed.size());
+    Require(bool(key), "bench signing key");
+    Measure("sign", 80, [&] {
+        for (const auto& x : samples) {
+            Signature signature{};
+            Require(Sign(key, x.msg.data(), x.msg.size(), signature), "bench sign");
+        }
+    });
+    Measure("verify_valid_80_serial", 80, [&] {
+        for (const auto& x : samples) Require(CheckSample(x) == VerifyResult::VALID, "bench valid");
+    });
+    Measure("verify_wrong_message_80_serial", 80, [&] {
+        for (const auto& x : wrong) Require(CheckSample(x) == VerifyResult::INVALID, "bench wrong message");
+    });
+    Measure("verify_bad_length_80_serial", 80, [&] {
+        for (const auto& x : samples)
+            Require(VerifyDetailed(x.pub.data(), x.pub.size(), x.msg.data(), x.msg.size(), x.sig.data(), x.sig.size()-1) == VerifyResult::INVALID, "bench length");
+    });
+    for (unsigned count : {2U, 4U}) {
+        Measure(count == 2 ? "verify_valid_80_threads2" : "verify_valid_80_threads4", 80, [&] {
+            std::atomic<bool> ok{true};
+            std::vector<std::thread> workers;
+            for (unsigned thread = 0; thread < count; ++thread) {
+                workers.emplace_back([&, thread] {
+                    for (std::size_t i = thread; i < samples.size(); i += count)
+                        if (CheckSample(samples[i]) != VerifyResult::VALID) ok.store(false);
+                });
+            }
+            for (auto& worker : workers) worker.join();
+            Require(ok.load(), "bench threaded verify");
+        });
+    }
+    std::cout << "PASS: benchmark batches (timings informational, no hardware-dependent threshold)\n";
+}
+
 void RunAddressTests();
 
 // Synthetic key for the isolated functional test only; never use for funds.
@@ -299,6 +450,14 @@ static int RegtestFixture(const std::string& command, const char* message)
 
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--stress") {
+        MutationStress();
+        return 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--benchmark") {
+        Benchmarks();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--regtest-pubkey")
         return RegtestFixture(argv[1], nullptr);
     if (argc == 3 && std::string(argv[1]) == "--regtest-sign")

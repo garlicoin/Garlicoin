@@ -125,7 +125,7 @@ jobs:
           args=(-std=c++11 -O2 -Wall -Wextra -Werror -I src -I "$prefix/include" src/crypto/mldsa.cpp src/crypto/pq_address.cpp src/bech32.cpp src/test/mldsa_tests.cpp src/test/pq_address_tests.cpp "$prefix/lib/libcrypto.a")
           case "${{ matrix.label }}" in
             windows-cross-build)
-              x86_64-w64-mingw32-g++ "${args[@]}" -static -lws2_32 -lgdi32 -lcrypt32 -lbcrypt -ladvapi32 -luser32 -o pq-bin/mldsa-tests.exe
+              x86_64-w64-mingw32-g++ "${args[@]}" -pthread -static -lws2_32 -lgdi32 -lcrypt32 -lbcrypt -ladvapi32 -luser32 -o pq-bin/mldsa-tests.exe
               ;;
             macos-*)
               xcrun clang++ "${args[@]}" -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" -pthread -o pq-bin/mldsa-tests
@@ -139,6 +139,14 @@ jobs:
         if: matrix.label != 'windows-cross-build'
         run: pq-bin/mldsa-tests pq-fixtures/keygen.txt pq-fixtures/siggen.txt pq-fixtures/sigver.txt
 
+      - name: Native PQ mutation stress and benchmark
+        if: matrix.label != 'windows-cross-build'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pq-bin/mldsa-tests --stress
+          pq-bin/mldsa-tests --benchmark | tee pq-bin/benchmark.csv
+
       - name: ASan / UBSan research wrapper and tests
         if: matrix.label == 'linux-x86_64'
         env:
@@ -151,6 +159,7 @@ jobs:
             -I src -I "$prefix/include" src/crypto/mldsa.cpp src/crypto/pq_address.cpp src/bech32.cpp src/test/mldsa_tests.cpp src/test/pq_address_tests.cpp "$prefix/lib/libcrypto.a" \
             -pthread -ldl -o pq-bin/mldsa-sanitized
           pq-bin/mldsa-sanitized pq-fixtures/keygen.txt pq-fixtures/siggen.txt pq-fixtures/sigver.txt
+          pq-bin/mldsa-sanitized --stress
 
       - name: Core legacy address regression and pre-activation safety
         if: matrix.label == 'linux-x86_64'
@@ -165,6 +174,7 @@ jobs:
           src/test/test_garlicoin --run_test=base58_tests
           src/test/test_garlicoin --run_test=script_tests/mldsa65_regtest_rules
           src/test/test_garlicoin --run_test=script_tests/mldsa65_consensus_api
+          src/test/test_garlicoin --run_test=tx_validationcache_tests/mldsa65_cache_flags_and_witness
           test -f src/.libs/libbitcoinconsensus.so
           # Resolve all relocations before the lengthy regtest run; fail on missing symbols.
           python3 -c 'import ctypes; lib = ctypes.CDLL("./src/.libs/libbitcoinconsensus.so"); assert lib.bitcoinconsensus_version() == 2'
@@ -222,4 +232,8 @@ jobs:
         run: |
           if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Expected native Windows x86_64' }
           & .\pq-runtime\pq-bin\mldsa-tests.exe .\pq-runtime\pq-fixtures\keygen.txt .\pq-runtime\pq-fixtures\siggen.txt .\pq-runtime\pq-fixtures\sigver.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\pq-runtime\pq-bin\mldsa-tests.exe --stress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\pq-runtime\pq-bin\mldsa-tests.exe --benchmark
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
