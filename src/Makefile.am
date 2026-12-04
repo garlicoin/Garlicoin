@@ -265,6 +265,7 @@ crypto_libbitcoin_crypto_a_SOURCES = \
   crypto/common.h \
   crypto/mldsa.cpp \
   crypto/mldsa.h \
+  crypto/mldsa_kat.h \
   crypto/pq_address.cpp \
   crypto/pq_address.h \
   crypto/hmac_sha256.cpp \

@@ -99,6 +99,7 @@ static ScriptErrorDesc script_errors[]={
     {SCRIPT_ERR_WITNESS_MALLEATED_P2SH, "WITNESS_MALLEATED_P2SH"},
     {SCRIPT_ERR_WITNESS_UNEXPECTED, "WITNESS_UNEXPECTED"},
     {SCRIPT_ERR_WITNESS_PUBKEYTYPE, "WITNESS_PUBKEYTYPE"},
+    {SCRIPT_ERR_MLDSA65_INTERNAL, "MLDSA65_INTERNAL"},
 };
 
 const char *FormatScriptError(ScriptError_t err)
@@ -1507,6 +1508,21 @@ BOOST_AUTO_TEST_CASE(mldsa65_regtest_rules)
                             TransactionSignatureChecker(&tx, 0, amount));
     };
     BOOST_CHECK(verify(spend, active, 100000));
+    // Interpreter must preserve the difference between invalid signatures
+    // and a failure of a local verification backend.
+    class FailingPQChecker : public BaseSignatureChecker {
+    public:
+        bool CheckMLDSA65(const std::vector<unsigned char>&,
+                          const std::vector<unsigned char>&,
+                          const std::vector<unsigned char>&,
+                          bool& internalError) const override {
+            internalError = true;
+            return false;
+        }
+    };
+    ScriptError backendError = SCRIPT_ERR_UNKNOWN_ERROR;
+    BOOST_CHECK(!VerifyScript(CScript(), output, &witness, active, FailingPQChecker(), &backendError));
+    BOOST_CHECK_EQUAL(backendError, SCRIPT_ERR_MLDSA65_INTERNAL);
     BOOST_CHECK(!verify(spend, active, 99999));
     BOOST_CHECK(!verify(spend, legacy | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM, 100000));
     BOOST_CHECK_EQUAL(CountWitnessSigOps(CScript(), output, &witness, legacy), 0);

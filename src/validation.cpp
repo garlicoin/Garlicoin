@@ -970,6 +970,7 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
         // This is done last to help prevent CPU exhaustion denial-of-service attacks.
         PrecomputedTransactionData txdata(tx);
         if (!CheckInputs(tx, state, view, true, scriptVerifyFlags, true, false, txdata)) {
+            if (state.IsError()) return false;
             // SCRIPT_VERIFY_CLEANSTACK requires SCRIPT_VERIFY_WITNESS, so we
             // need to turn both off, and compare against just turning off CLEANSTACK
             // to see if the failure is specifically due to witness validation.
@@ -1405,10 +1406,38 @@ void UpdateCoins(const CTransaction& tx, CCoinsViewCache& inputs, int nHeight)
     UpdateCoins(tx, inputs, txundo, nHeight);
 }
 
+static void StopForPQBackendFailure()
+{
+    LogPrintf("Fatal local ML-DSA-65 verification failure; stopping node without invalidating block\n");
+    StartShutdown();
+}
+
+// Declare this before the queue controller. Its destructor runs only
+// after the controller drains all jobs, including on early return.
+struct PQBackendFailureGuard {
+    std::atomic<bool> failed{false};
+    ~PQBackendFailureGuard() {
+        if (failed.load()) StopForPQBackendFailure();
+    }
+};
+
 bool CScriptCheck::operator()() {
     const CScript &scriptSig = ptxTo->vin[nIn].scriptSig;
     const CScriptWitness *witness = &ptxTo->vin[nIn].scriptWitness;
-    return VerifyScript(scriptSig, m_tx_out.scriptPubKey, witness, nFlags, CachingTransactionSignatureChecker(ptxTo, nIn, m_tx_out.nValue, cacheStore, *txdata), &error);
+    bool valid = VerifyScript(scriptSig, m_tx_out.scriptPubKey, witness, nFlags, CachingTransactionSignatureChecker(ptxTo, nIn, m_tx_out.nValue, cacheStore, *txdata), &error);
+    // Fault injection is explicitly restricted to opted-in regtest at startup.
+    // Only simulate failure after a real valid PQ check, never bypass validation.
+    if (valid && (nFlags & SCRIPT_VERIFY_MLDSA65) &&
+        IsNativeMLDSA65Program(m_tx_out.scriptPubKey) &&
+        gArgs.GetBoolArg("-regtestmldsafailverify", false)) {
+        error = SCRIPT_ERR_MLDSA65_INTERNAL;
+        valid = false;
+    }
+    if (error == SCRIPT_ERR_MLDSA65_INTERNAL) {
+        if (pqBackendError) pqBackendError->store(true);
+        else StopForPQBackendFailure();
+    }
+    return valid;
 }
 
 int GetSpendHeight(const CCoinsViewCache& inputs)
@@ -1494,6 +1523,8 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
                     pvChecks->push_back(CScriptCheck());
                     check.swap(pvChecks->back());
                 } else if (!check()) {
+                    if (check.GetScriptError() == SCRIPT_ERR_MLDSA65_INTERNAL)
+                        return state.Error("local-mldsa65-verification-error");
                     if (flags & STANDARD_NOT_MANDATORY_VERIFY_FLAGS) {
                         // Check whether the failure was caused by a
                         // non-mandatory script verification check, such as
@@ -1505,6 +1536,8 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
                                 flags & ~STANDARD_NOT_MANDATORY_VERIFY_FLAGS, cacheSigStore, &txdata);
                         if (check2())
                             return state.Invalid(false, REJECT_NONSTANDARD, strprintf("non-mandatory-script-verify-flag (%s)", ScriptErrorString(check.GetScriptError())));
+                        if (check2.GetScriptError() == SCRIPT_ERR_MLDSA65_INTERNAL)
+                            return state.Error("local-mldsa65-verification-error");
                     }
                     // Failures of other flags indicate a transaction that is
                     // invalid in new blocks, e.g. an invalid P2SH. We DoS ban
@@ -1993,6 +2026,9 @@ bool CChainState::ConnectBlock(const CBlock& block, CValidationState& state, CBl
     CBlockUndo blockundo;
 
     std::vector<PrecomputedTransactionData> txdata;
+    // Declared before the controller so it outlives every queued check,
+    // including the controller's destructor on early return.
+    PQBackendFailureGuard pqBackendError;
     CCheckQueueControl<CScriptCheck> control(fScriptChecks && nScriptCheckThreads ? &scriptcheckqueue : nullptr);
 
     std::vector<int> prevheights;
@@ -2050,6 +2086,7 @@ bool CChainState::ConnectBlock(const CBlock& block, CValidationState& state, CBl
             if (!CheckInputs(tx, state, view, fScriptChecks, flags, fCacheResults, fCacheResults, txdata[i], nScriptCheckThreads ? &vChecks : nullptr))
                 return error("ConnectBlock(): CheckInputs on %s failed with %s",
                     tx.GetHash().ToString(), FormatStateMessage(state));
+            for (auto& check : vChecks) check.SetPQBackendError(&pqBackendError.failed);
             control.Add(vChecks);
         }
 
@@ -2069,7 +2106,10 @@ bool CChainState::ConnectBlock(const CBlock& block, CValidationState& state, CBl
                                block.vtx[0]->GetValueOut(), blockReward),
                                REJECT_INVALID, "bad-cb-amount");
 
-    if (!control.Wait())
+    const bool checksOk = control.Wait();
+    if (pqBackendError.failed.load())
+        return state.Error("local-mldsa65-verification-error");
+    if (!checksOk)
         return state.DoS(100, error("%s: CheckQueue failed", __func__), REJECT_INVALID, "block-validation-failed");
     int64_t nTime4 = GetTimeMicros(); nTimeVerify += nTime4 - nTime2;
     LogPrint(BCLog::BENCH, "    - Verify %u txins: %.2fms (%.3fms/txin) [%.2fs (%.2fms/blk)]\n", nInputs - 1, MILLI * (nTime4 - nTime2), nInputs <= 1 ? 0 : MILLI * (nTime4 - nTime2) / (nInputs-1), nTimeVerify * MICRO, nTimeVerify * MILLI / nBlocksTotal);

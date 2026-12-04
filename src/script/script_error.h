@@ -64,6 +64,7 @@ typedef enum ScriptError_t
     SCRIPT_ERR_WITNESS_UNEXPECTED,
     SCRIPT_ERR_WITNESS_PUBKEYTYPE,
 
+    SCRIPT_ERR_MLDSA65_INTERNAL, //!< Local backend failure, not a consensus verdict.
     SCRIPT_ERR_ERROR_COUNT
 } ScriptError;
 

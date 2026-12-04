@@ -1262,14 +1262,18 @@ uint256 MLDSA65SignatureHash(const std::vector<unsigned char>& program,
 
 bool TransactionSignatureChecker::CheckMLDSA65(const std::vector<unsigned char>& signature,
                                                const std::vector<unsigned char>& pubkey,
-                                               const std::vector<unsigned char>& program) const
+                                               const std::vector<unsigned char>& program,
+                                               bool& internalError) const
 {
+    internalError = false;
     if (!txTo || nIn >= txTo->vin.size() || program.size() != 32 ||
         signature.size() != mldsa65::SIGNATURE_SIZE ||
         pubkey.size() != mldsa65::PUBLIC_KEY_SIZE) return false;
     const uint256 digest = MLDSA65SignatureHash(program, *txTo, nIn, amount, txdata);
-    return mldsa65::Verify(pubkey.data(), pubkey.size(), digest.begin(), digest.size(),
-                           signature.data(), signature.size());
+    const auto result = mldsa65::VerifyDetailed(pubkey.data(), pubkey.size(), digest.begin(), digest.size(),
+                                                signature.data(), signature.size());
+    internalError = result == mldsa65::VerifyResult::INTERNAL_ERROR;
+    return result == mldsa65::VerifyResult::VALID;
 }
 
 bool TransactionSignatureChecker::VerifySignature(const std::vector<unsigned char>& vchSig, const CPubKey& pubkey, const uint256& sighash) const
@@ -1422,8 +1426,9 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
         if (memcmp(commitment.begin(), program.data(), 32) != 0) {
             return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
         }
-        if (!checker.CheckMLDSA65(witness.stack[0], pubkey, program)) {
-            return set_error(serror, SCRIPT_ERR_CHECKSIGVERIFY);
+        bool internalError = false;
+        if (!checker.CheckMLDSA65(witness.stack[0], pubkey, program, internalError)) {
+            return set_error(serror, internalError ? SCRIPT_ERR_MLDSA65_INTERNAL : SCRIPT_ERR_CHECKSIGVERIFY);
         }
         return set_success(serror);
     } else if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {

@@ -5,6 +5,7 @@
 import copy
 from decimal import Decimal
 import hashlib
+import http.client
 import os
 import shutil
 import struct
@@ -12,6 +13,7 @@ import subprocess
 import time
 
 from test_framework.address import keyhash_to_p2pkh
+from test_framework.authproxy import JSONRPCException
 from test_framework.blocktools import create_block, create_coinbase, create_transaction, add_witness_commitment
 from test_framework.messages import COIN, CBlockHeader, CTxInWitness, hash256, ser_string, uint256_from_compact
 from test_framework.script import CScript, OP_1, OP_TRUE
@@ -207,6 +209,52 @@ class MLDSA65Regtest(BitcoinTestFramework):
         valid = block(pre.hash, HEIGHT, [valid_tx], 4)
         accept(activated, valid)
         accept(legacy, valid)
+
+        # The third node has not seen this block or transaction before.
+        # Inject a local verification failure on a valid block with the
+        # parallel check queue enabled. It must shut down, not persist
+        # BLOCK_FAILED_VALID. Restart and accept the very same block
+        # without reconsiderblock, reindex or changing the activation.
+        accept(peer, pre)
+        def inject_failure(threads, action, block_submission=False):
+            fault_args = ["-regtestmldsaheight=105", "-assumevalid=0", "-par=%d" % threads,
+                          "-regtestmldsafailverify=1"]
+            self.restart_node(2, fault_args)
+            log_path = os.path.join(peer.datadir, "regtest", "debug.log")
+            # Check this particular failure, not a stale log from a prior attempt.
+            with open(log_path, "rb") as log:
+                log.seek(0, os.SEEK_END)
+                offset = log.tell()
+            try:
+                result = action()
+                assert block_submission and result == "inconclusive", (
+                    "local error must not reject or accept: %r" % result)
+            except JSONRPCException as exc:
+                assert exc.error["code"] == -25, exc.error
+                assert "local-mldsa65-verification-error" in exc.error["message"], exc.error
+            except (http.client.RemoteDisconnected, ConnectionError):
+                pass  # shutdown can close the RPC connection before replying
+            peer.wait_until_stopped(timeout=60)
+            with open(log_path, "rb") as log:
+                log.seek(offset)
+                assert b"Fatal local ML-DSA-65 verification failure" in log.read()
+            self.start_node(2)
+
+        # Synchronous mempool path must report a local error, not -26 or
+        # cache/admit the valid transaction while the backend is unavailable.
+        inject_failure(1, lambda: peer.sendrawtransaction(valid_tx.serialize_with_witness().hex(), True))
+        assert_equal(peer.getbestblockhash(), pre.hash)
+        assert_equal(peer.getrawmempool(), [])
+        # Parallel ConnectBlock path. No reconsiderblock or reindex.
+        inject_failure(2, lambda: peer.submitblock(valid.serialize(with_witness=True).hex()), True)
+        if peer.getbestblockhash() != valid.hash:
+            result = peer.submitblock(valid.serialize(with_witness=True).hex())
+            assert result in (None, "duplicate"), result
+        assert_equal(peer.getbestblockhash(), valid.hash)
+        assert not any(t["hash"] == valid.hash and t["status"] == "invalid" for t in peer.getchaintips())
+        peer.invalidateblock(pre.hash)
+        assert_equal(peer.getbestblockhash(), before_boundary)
+        self.log.info("ML-DSA-65 synchronous mempool and parallel block local failure, safe shutdown and same-block recovery passed")
 
         # At tip 104 the signed transaction is eligible for the next block.
         # Disconnecting block 105 must resurrect it, including correct cost.

@@ -247,17 +247,26 @@ static void MalformedInputs()
     for (std::size_t i = 0; i < sig.size(); i += 29) {
         auto changed = sig;
         changed[i] ^= 0x80;
-        Require(!Verify(pub.data(), pub.size(), Data(message), message.size(), changed.data(), changed.size()),
-                "mutated signature");
+        Require(VerifyDetailed(pub.data(), pub.size(), Data(message), message.size(), changed.data(), changed.size()) == VerifyResult::INVALID,
+                "mutated signature must be INVALID, not INTERNAL_ERROR");
     }
     for (std::size_t i = 0; i < pub.size(); i += 43) {
         auto changed = pub;
         changed[i] ^= 1;
-        Require(!Verify(changed.data(), changed.size(), Data(message), message.size(), sig.data(), sig.size()),
-                "mutated public key");
+        Require(VerifyDetailed(changed.data(), changed.size(), Data(message), message.size(), sig.data(), sig.size()) == VerifyResult::INVALID,
+                "mutated public key must be INVALID, not INTERNAL_ERROR");
     }
     Require(!Verify(pub.data(), pub.size(), nullptr, message.size(), sig.data(), sig.size()), "null message");
-    std::cout << "PASS: systematic malformed input tests\n";
+    Require(VerificationSelfTest(), "startup NIST known-answer verification");
+    Require(EVP_set_default_properties(nullptr, "fips=yes") == 1, "set incompatible provider property");
+    Require(VerifyDetailed(pub.data(), pub.size(), Data(message), message.size(), sig.data(), sig.size()) == VerifyResult::INTERNAL_ERROR,
+            "backend unavailable classified as internal error");
+    Require(!VerificationSelfTest(), "startup self-test fails without backend");
+    Require(EVP_set_default_properties(nullptr, nullptr) == 1, "restore default properties");
+    Require(VerificationSelfTest(), "startup self-test recovers");
+    Require(VerifyDetailed(pub.data(), pub.size(), Data(message), message.size(), sig.data(), sig.size()) == VerifyResult::VALID,
+            "backend restored");
+    std::cout << "PASS: systematic malformed inputs, startup KAT and backend failure classification\n";
 }
 
 void RunAddressTests();

@@ -1,6 +1,6 @@
 // Copyright (c) 2026 The Garlicoin Core developers
 // Distributed under the MIT software license, see COPYING.
-// Experimental only. Not connected to wallet, transaction or consensus code.
+// Experimental ML-DSA-65 implementation; opt-in regtest only.
 #ifndef GARLICOIN_CRYPTO_MLDSA_H
 #define GARLICOIN_CRYPTO_MLDSA_H
 
@@ -28,6 +28,15 @@ bool ExportPublic(const Key& key, PublicKey& pub);
 bool PublicKeyHash(const PublicKey& pub, KeyHash& hash);
 // Pure ML-DSA, empty context, provider-generated signing randomness.
 bool Sign(const Key& key, const unsigned char* msg, std::size_t len, Signature& sig);
+enum class VerifyResult { VALID, INVALID, INTERNAL_ERROR };
+
+// Owns the calling thread's OpenSSL error queue for this operation.
+// INTERNAL_ERROR is not a consensus verdict.
+VerifyResult VerifyDetailed(const unsigned char* pub, std::size_t pub_len,
+                            const unsigned char* msg, std::size_t len,
+                            const unsigned char* sig, std::size_t sig_len);
+bool VerificationSelfTest();
+
 bool Verify(const unsigned char* pub, std::size_t pub_len,
             const unsigned char* msg, std::size_t len,
             const unsigned char* sig, std::size_t sig_len);

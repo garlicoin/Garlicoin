@@ -290,3 +290,49 @@ policy and old release compatibility still required. No mainnet
 activation or version bump.
 
 Wallet-side PQ dust estimation additionally uses the provisional sigop-adjusted spend size on opted-in regtest. Relay dust policy is unchanged. Ordinary non-opted-in wallet coin availability and wrapped-script ownership remain unchanged.
+
+## Eighth increment — PQ-01 local verification error handling
+
+Static review found a local OpenSSL error could be interpreted as a
+consensus-invalid signature. VerifyDetailed now distinguishes VALID,
+INVALID and INTERNAL_ERROR. This is specifically based on the pinned
+OpenSSL 3.5.9 source (crypto/ml_dsa/ml_dsa_sign.c, ml_dsa_encoders.c,
+crypto/evp/m_sigver.c): correct-length public key encodings are all
+decodable, import/init failure is local; verification returns zero for
+invalid signatures and some failures, so inspect the per-thread error
+queue. A generic EVP_R_PROVIDER_SIGNATURE_FAILURE alone with return 0
+is the pinned provider's normal invalid-signature indication; a specific
+error or unexpected return is internal. OpenSSL error queue is cleared
+at the verification boundary. Silent provider failures with identical
+return/error semantics cannot be distinguished by this wrapper alone;
+independent implementation and deeper allocation failure tests remain
+release gates. See https://docs.openssl.org/3.5/man3/EVP_DigestVerifyInit/
+and https://github.com/openssl/openssl/tree/openssl-3.5.9 .
+
+Use a separate script error for local backend failure. Inline CheckInputs
+maps it to MODE_ERROR, skips retry/classification as invalid; queued
+checks communicate via a per-ConnectBlock atomic flag (lifetime exceeds
+queue controller). Node initiates shutdown on a local error; queue
+completion checks that flag before reporting a consensus-invalid block.
+No success caching on failure; no change to signature format, digest,
+activation height or valid-block rules. A block independently invalid
+for some other reason may still be rejected. No mainnet change.
+
+Opt-in startup known-answer test verifies embedded public NIST ACVP
+ML-DSA-65 pure empty-context deterministic sigGen tcId 45, then rejects
+modified message and signature. Public test data only, no private key.
+Standalone native tests verify tri-state malformed results and actual
+provider lookup failure with incompatible OpenSSL default properties,
+then restore the backend. A hidden local regtest-only fault injection
+argument simulates failure after successful PQ verification to test
+parallel queue/shutdown and restart acceptance of the identical valid
+block without reconsiderblock/reindex. This test is not a real provider
+allocation failure test. Previous regtest functionality remains in CI.
+Independent review, fault injection within provider operations, and
+cross-platform integrated validation are still required.
+
+Queued checks record local failure without requesting shutdown from worker
+threads; the per-block guard requests shutdown after the queue controller
+drains the jobs (including early returns). Inline checks stop directly.
+Tests additionally exercise the synchronous mempool error path before the
+parallel block path, and verify failure logs for each individual attempt.

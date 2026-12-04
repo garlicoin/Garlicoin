@@ -151,8 +151,10 @@ public:
 
     virtual bool CheckMLDSA65(const std::vector<unsigned char>& signature,
                              const std::vector<unsigned char>& pubkey,
-                             const std::vector<unsigned char>& program) const
+                             const std::vector<unsigned char>& program,
+                             bool& internalError) const
     {
+        internalError = false;
         return false;
     }
 
@@ -186,7 +188,7 @@ public:
     bool CheckSig(const std::vector<unsigned char>& scriptSig, const std::vector<unsigned char>& vchPubKey, const CScript& scriptCode, SigVersion sigversion) const override;
     bool CheckMLDSA65(const std::vector<unsigned char>& signature,
                      const std::vector<unsigned char>& pubkey,
-                     const std::vector<unsigned char>& program) const override;
+                     const std::vector<unsigned char>& program, bool& internalError) const override;
     bool CheckLockTime(const CScriptNum& nLockTime) const override;
     bool CheckSequence(const CScriptNum& nSequence) const override;
 };

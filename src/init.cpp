@@ -16,6 +16,7 @@
 #include <checkpoints.h>
 #include <compat/sanity.h>
 #include <consensus/validation.h>
+#include <crypto/mldsa.h>
 #include <fs.h>
 #include <httpserver.h>
 #include <httprpc.h>
@@ -1142,6 +1143,9 @@ bool AppInitParameterInteraction()
     if (gArgs.IsArgSet("-regtestmldsaheight") && !chainparams.MineBlocksOnDemand()) {
         return InitError("Experimental ML-DSA-65 activation is regtest-only.");
     }
+    if (gArgs.IsArgSet("-regtestmldsafailverify") &&
+        (!chainparams.MineBlocksOnDemand() || chainparams.GetConsensus().MLDSA65Height < 0))
+        return InitError("ML-DSA-65 verification fault injection requires opt-in regtest.");
 
     if (gArgs.IsArgSet("-vbparams")) {
         // Allow overriding version bits parameters for testing
@@ -1257,6 +1261,11 @@ bool AppInitMain()
             gArgs.GetArg("-datadir", ""), fs::current_path().string());
     }
 
+    if (chainparams.GetConsensus().MLDSA65Height >= 0) {
+        if (!mldsa65::VerificationSelfTest())
+            return InitError("ML-DSA-65 startup known-answer verification failed; refusing to validate blocks.");
+        LogPrintf("ML-DSA-65 startup known-answer verification passed\n");
+    }
     InitSignatureCache();
     InitScriptExecutionCache();
 
