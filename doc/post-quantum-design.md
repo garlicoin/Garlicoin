@@ -463,3 +463,49 @@ automatic backup restoration, exact UTXOs and late locked receipt.
 Initial recovery still holds chain/wallet locks during complete
 scan; GUI responsiveness, fault injection, real migration and
 performance validation remain open.
+
+
+## PQ-03 — persistent experimental activation configuration
+
+Regtest directories are bound on startup to an explicit local ruleset
+record, even when ML-DSA-65 is disabled (height -1). The canonical
+record includes the genesis hash, schema version and configured height;
+when opted in it also includes the ML-DSA-65 native-v1 ruleset identifier,
+versionbits window/threshold and effective deployment parameters (after
+-vbparams processing). Changing the height, omitting the opt-in flag,
+enabling a previously bound disabled directory or changing those
+deployment settings is a fatal startup error.
+
+The independent LevelDB database regtest/pq-activation is synced before
+initialization of the block index. A second identical record is synced
+in blocks/index before any block processing. The independent database
+is not wiped by -reindex, -reindex-chainstate or pruning; the old index
+mirror is checked before any wipe. A mismatch fails directly, not via
+the GUI's automatic database-rebuild prompt. Missing independent
+metadata with an existing index mirror, unreadable metadata and an
+unbound nonempty active index are rejected. Keep the independent
+database with the chain data when copying or restoring a datadir.
+A deliberate change of rules requires a fresh isolated regtest
+directory. To recover a damaged index, retain the original independent
+binding and verified block files; do not delete the activation record.
+
+Opt-in on a pre-PQ-03 unbound existing regtest directory is refused,
+even with -reindex; start fresh and validate/import blocks under the
+chosen rules if needed. Ordinary unmarked legacy regtest data may be
+bound with PQ disabled for backward compatibility, with a warning.
+There is no reliable way to distinguish a historical unmarked
+experimental chain from an ordinary one when both records are absent.
+Never open those old experimental datadirs with PQ omitted. This is
+protection against accidental configuration changes in this software,
+not protection against arbitrary manual metadata replacement/deletion
+or running an older binary which does not understand the records.
+Future incompatible PQ rules must use a new ruleset identifier.
+Mainnet/testnet, network activation, wallet format and client version
+are unchanged.
+
+Integrated regression covers disabled-to-enabled and enabled-to-disabled
+startup, height and versionbits mismatch before and after activation,
+mismatch with both reindex modes and prune settings, missing independent
+record, unbound old block data and successful restart/reindex/prune-mode
+startup under unchanged rules. Actual deletion of historical pruned
+block files and crash/power-loss tests remain separate validation gates.

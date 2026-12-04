@@ -110,6 +110,39 @@ class MLDSA65Regtest(BitcoinTestFramework):
 
     def run_test(self):
         activated, legacy, peer = self.nodes
+
+        def reject_start(node, args, expected):
+            assert not node.running
+            # The inherited framework helper expects "litecoind exited"
+            # although this fork prints "garlicoind exited". Use a real
+            # subprocess and require the specific fatal startup diagnostic.
+            result = subprocess.run(node.args + args, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=60)
+            assert result.returncode != 0, result.stdout
+            assert expected.encode() in result.stderr, result.stderr.decode(errors="replace")
+
+        def without_pq(node):
+            return [arg for arg in node.extra_args if not arg.startswith("-regtestmldsaheight=")]
+
+        mismatch = "Regtest PQ activation configuration mismatch"
+        # Binding is immutable even before reaching the activation height.
+        self.stop_node(0)
+        disabled_args = without_pq(activated)
+        reject_start(activated, disabled_args, mismatch)
+        reject_start(activated, disabled_args + ["-regtestmldsaheight=106"], mismatch)
+        reject_start(activated, disabled_args + ["-reindex"], mismatch)
+        reject_start(activated, disabled_args + ["-regtestmldsaheight=106", "-reindex-chainstate"], mismatch)
+        reject_start(activated, activated.extra_args + ["-vbparams=segwit:0:999999999999"], mismatch)
+        self.start_node(0)
+        assert_equal(activated.getblockcount(), 0)
+
+        # A bound disabled chain cannot later opt in, even with -reindex.
+        self.stop_node(1)
+        reject_start(legacy, legacy.extra_args + ["-regtestmldsaheight=105", "-reindex"], mismatch)
+        self.start_node(1)
+        assert_equal(legacy.getblockcount(), 0)
+        self.log.info("PQ activation binding rejects pre-activation changes, disable, enable and changed versionbits")
+
         pub = fixture("--regtest-pubkey")
         assert_equal(len(pub), 1952)
         script = CScript([OP_1, hashlib.sha256(pub).digest()])
@@ -252,6 +285,44 @@ class MLDSA65Regtest(BitcoinTestFramework):
             assert result in (None, "duplicate"), result
         assert_equal(peer.getbestblockhash(), valid.hash)
         assert not any(t["hash"] == valid.hash and t["status"] == "invalid" for t in peer.getchaintips())
+
+        # Refuse incompatible starts on a chain with an enforcing block.
+        # Neither reindex variant nor prune mode may bypass the binding.
+        self.stop_node(2)
+        reject_start(peer, without_pq(peer) + ["-reindex-chainstate"], mismatch)
+        reject_start(peer, without_pq(peer) + ["-regtestmldsaheight=106", "-reindex", "-prune=550"], mismatch)
+        reject_start(peer, without_pq(peer) + ["-prune=550"], mismatch)
+
+        # The independent record must not be reconstructed from user args
+        # when its mirror is still present in the block index.
+        datadir = os.path.join(peer.datadir, "regtest")
+        binding = os.path.join(datadir, "pq-activation")
+        saved_binding = binding + ".test-saved"
+        os.rename(binding, saved_binding)
+        try:
+            reject_start(peer, peer.extra_args + ["-reindex"], "Missing regtest PQ activation binding")
+            # Simulate unmarked historical data: both records absent but
+            # existing block files and chainstate. Never opt in silently.
+            index = os.path.join(datadir, "blocks", "index")
+            saved_index = index + ".test-saved"
+            os.rename(index, saved_index)
+            try:
+                reject_start(peer, peer.extra_args + ["-reindex"], "unbound existing regtest data directory")
+            finally:
+                os.rename(saved_index, index)
+        finally:
+            os.rename(saved_binding, binding)
+
+        self.start_node(2)
+        assert_equal(peer.getbestblockhash(), valid.hash)
+        for option in ("-reindex-chainstate", "-reindex", "-prune=550"):
+            self.restart_node(2, peer.extra_args + [option])
+            wait_until(lambda: peer.getbestblockhash() == valid.hash, timeout=60)
+            assert_equal(peer.getblockcount(), HEIGHT)
+            assert_equal(peer.getblock(valid.hash)["tx"][-1], valid_tx.hash)
+        self.restart_node(2)
+        assert_equal(peer.getbestblockhash(), valid.hash)
+        self.log.info("PQ activation binding survives matching restart, reindex-chainstate, reindex and prune mode; mismatch and missing metadata rejected")
         peer.invalidateblock(pre.hash)
         assert_equal(peer.getbestblockhash(), before_boundary)
         self.log.info("ML-DSA-65 synchronous mempool and parallel block local failure, safe shutdown and same-block recovery passed")
