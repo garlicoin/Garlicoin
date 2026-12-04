@@ -746,7 +746,7 @@ labels, ownership and legacy HD identity are compared at a fixed tip.
 Legacy private-key possession is tested via message signatures, without
 private-key export. The encrypted case verifies locked state, wrong
 passphrase rejection, original passphrase, automatic PQ initialization
-and preserved legacy state; it spends a specific old wallet UTXO into
+and preserved legacy state; it spends two specific old wallet nested/native SegWit UTXOs into
 PQ, restarts, then spends the PQ output. Finally the actual published
 0.18.6 binary must reject a copy of the migrated PQ wallet with the
 newer-wallet diagnostic; the original old wallet is restored.

@@ -272,23 +272,28 @@ class MLDSA65LegacyCompatibility(BitcoinTestFramework):
         assert_equal(new.getpqaddressinfo(migrated_pq)["known"], True)
         self.log.info("Published 0.18.6 encrypted wallet: original passphrase, keys, HD root, UTXOs and history preserved after PQ initialization")
 
-        # Spend a specific output belonging to the original old wallet,
+        # Spend specific outputs belonging to the original old wallet,
         # not a newly created research wallet coin. Fund and spend PQ.
+        # Use the two explicitly funded old-wallet SegWit outputs, not
+        # an earlier output that the old wallet's coin selection might
+        # have consumed during the final self-payment.
         original_coins = [o for o in new.listunspent(1)
-                          if o["txid"] == spend and o["address"] == old_pq_payee]
-        assert_equal(len(original_coins), 1)
-        original = original_coins[0]
-        assert_equal(original["amount"], Decimal("1.99"))
-        raw = new.createrawtransaction([{"txid": original["txid"], "vout": original["vout"]}],
-                                       {migrated_pq: Decimal("1.98")})
+                          if o["txid"] == txid and o["address"] in (nested, segwit)]
+        assert_equal(len(original_coins), 2)
+        assert_equal({o["address"] for o in original_coins}, {nested, segwit})
+        assert all(o["amount"] == Decimal("0.25") for o in original_coins)
+        raw = new.createrawtransaction([{"txid": o["txid"], "vout": o["vout"]}
+                                        for o in original_coins],
+                                       {migrated_pq: Decimal("0.49")})
         signed_legacy = new.signrawtransaction(raw)
         assert_equal(signed_legacy["complete"], True)
         migrated_funding = new.sendrawtransaction(signed_legacy["hex"], True)
         # Mine to an independent address from the original research
         # wallet, avoiding any concurrent issuance from cloned HD pools.
         mine(new, new_mining, txid=migrated_funding)
-        assert_equal(new.gettxout(original["txid"], original["vout"]), None)
-        assert_equal(new.gettxout(migrated_funding, 0)["value"], Decimal("1.98"))
+        for original in original_coins:
+            assert_equal(new.gettxout(original["txid"], original["vout"]), None)
+        assert_equal(new.gettxout(migrated_funding, 0)["value"], Decimal("0.49"))
         new.walletlock()
         self.restart_node(0)
         connect()
@@ -296,14 +301,14 @@ class MLDSA65LegacyCompatibility(BitcoinTestFramework):
         assert_equal(new.getpqaddressinfo(migrated_pq)["known"], True)
         new.walletpassphrase(migration_pass, 600)
         raw = new.createrawtransaction([{"txid": migrated_funding, "vout": 0}],
-                                       {new_legacy: Decimal("1.97")})
+                                       {new_legacy: Decimal("0.48")})
         signed_pq = new.signpqrawtransaction(raw)
         assert_equal(signed_pq["complete"], True)
         migrated_spend = new.sendrawtransaction(signed_pq["hex"], True)
         mine(new, new_mining, txid=migrated_spend)
         assert_equal(new.gettxout(migrated_funding, 0), None)
-        assert_equal(old.gettxout(migrated_spend, 0)["value"], Decimal("1.97"))
-        self.log.info("Migrated old wallet spent original legacy UTXO into PQ and spent PQ after restart")
+        assert_equal(old.gettxout(migrated_spend, 0)["value"], Decimal("0.48"))
+        self.log.info("Migrated old wallet spent original nested/native SegWit UTXOs into PQ and spent PQ after restart")
 
         # A PQ wallet must never be silently downgraded. Try the actual
         # published binary against a COPY of the migrated wallet, then
