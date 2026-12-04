@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - master
+      - research/ml-dsa-65
     paths:
       - 'src/**'
       - 'configure.ac'
@@ -37,6 +38,7 @@ on:
   pull_request:
     branches:
       - master
+      - research/ml-dsa-65
     paths:
       - 'src/**'
       - 'configure.ac'

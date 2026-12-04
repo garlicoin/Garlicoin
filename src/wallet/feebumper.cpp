@@ -88,6 +88,14 @@ Result CreateTransaction(const CWallet* wallet, const uint256& txid, const CCoin
         return Result::INVALID_ADDRESS_OR_KEY;
     }
     const CWalletTx& wtx = it->second;
+    for (const auto& input : wtx.tx->vin) {
+        const auto* prev = wallet->GetWalletTx(input.prevout.hash);
+        if (prev && input.prevout.n < prev->tx->vout.size() &&
+            IsMLDSA65Script(prev->tx->vout[input.prevout.n].scriptPubKey)) {
+            errors.push_back("Experimental PQ fee bump is not yet supported");
+            return Result::WALLET_ERROR;
+        }
+    }
 
     Result result = PreconditionChecks(wallet, wtx, errors);
     if (result != Result::OK) {

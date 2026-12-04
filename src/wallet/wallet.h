@@ -109,6 +109,7 @@ enum OutputType : int
     OUTPUT_TYPE_LEGACY,
     OUTPUT_TYPE_P2SH_SEGWIT,
     OUTPUT_TYPE_BECH32,
+    OUTPUT_TYPE_MLDSA65, // explicit experimental Qt receive choice only
 
     OUTPUT_TYPE_DEFAULT = OUTPUT_TYPE_P2SH_SEGWIT
 };
@@ -910,7 +911,10 @@ public:
     bool LoadCryptedKey(const CPubKey &vchPubKey, const std::vector<unsigned char> &vchCryptedSecret);
     bool LoadPQKey(const uint256& id, const std::vector<unsigned char>& record);
     bool HasPQKeys() const;
-    bool HavePQKey(const uint256& id) const;
+    bool HavePQKey(const uint256& id) const override;
+    bool PQWalletActive() const;
+    bool NewPQDestination(CTxDestination& dest);
+    bool SignPQInput(const CTransaction& tx, unsigned int nIn, const CTxOut& prevout, SignatureData& data) const;
     bool GeneratePQKey(uint256& id);
     bool GetPQKey(const uint256& id, mldsa65::Key& key) const;
     bool AddCScript(const CScript& redeemScript) override;
@@ -1255,6 +1259,14 @@ bool CWallet::DummySignTx(CMutableTransaction &txNew, const ContainerType &coins
         const CScript& scriptPubKey = coin.txout.scriptPubKey;
         SignatureData sigdata;
 
+        uint256 pqid;
+        if (GetMLDSA65Commitment(scriptPubKey, pqid) && HavePQKey(pqid)) {
+            // Dummy witness for size estimation only, never broadcast.
+            sigdata.scriptWitness.stack = {std::vector<unsigned char>(mldsa65::SIGNATURE_SIZE),
+                                           std::vector<unsigned char>(mldsa65::PUBLIC_KEY_SIZE)};
+            UpdateTransaction(txNew, nIn++, sigdata);
+            continue;
+        }
         if (!ProduceSignature(DummySignatureCreator(this), scriptPubKey, sigdata))
         {
             return false;

@@ -30,6 +30,7 @@ ReceiveCoinsDialog::ReceiveCoinsDialog(const PlatformStyle *_platformStyle, QWid
     platformStyle(_platformStyle)
 {
     ui->setupUi(this);
+    ui->useMLDSA65->hide();
 
     if (!_platformStyle->getImagesOnButtons()) {
         ui->clearButton->setIcon(QIcon());
@@ -102,6 +103,7 @@ void ReceiveCoinsDialog::setModel(WalletModel *_model)
         }
 
         ui->useBech32->setVisible(model->getDefaultAddressType() != OUTPUT_TYPE_LEGACY);
+        ui->useMLDSA65->setVisible(model->supportsPQResearch());
     }
 }
 
@@ -148,7 +150,18 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
     if (address_type != OUTPUT_TYPE_LEGACY) {
         address_type = ui->useBech32->isChecked() ? OUTPUT_TYPE_BECH32 : OUTPUT_TYPE_P2SH_SEGWIT;
     }
+    if (ui->useMLDSA65->isChecked() && model->supportsPQResearch())
+        address_type = OUTPUT_TYPE_MLDSA65;
     address = model->getAddressTableModel()->addRow(AddressTableModel::Receive, label, "", address_type);
+    if (address.isEmpty()) {
+        if (address_type == OUTPUT_TYPE_MLDSA65)
+            QMessageBox::warning(this, tr("Experimental ML-DSA-65"),
+                tr("An active opt-in regtest chain and an encrypted, unlocked wallet are required."));
+        return;
+    }
+    if (address_type == OUTPUT_TYPE_MLDSA65)
+        QMessageBox::information(this, tr("Experimental ML-DSA-65"),
+            tr("Back up wallet.dat after generating this address and after spending PQ coins with fresh change. Use only disposable regtest funds."));
     SendCoinsRecipient info(address, label,
         ui->reqAmount->value(), ui->reqMessage->text());
     ReceiveRequestDialog *dialog = new ReceiveRequestDialog(this);

@@ -3,6 +3,7 @@
 # Distributed under the MIT software license, see COPYING.
 """Opt-in block and mempool research: never use the public fixture key for real funds."""
 import copy
+from decimal import Decimal
 import hashlib
 import os
 import shutil
@@ -270,6 +271,9 @@ class MLDSA65Regtest(BitcoinTestFramework):
         address = activated.getnewaddress("", "mldsa65")
         assert address.startswith("rgrlc1p")
         assert_equal(activated.getpqaddressinfo(address)["known"], True)
+        assert_equal(activated.validateaddress(address)["isvalid"], True)
+        assert_equal(activated.validateaddress(address)["ismine"], True)
+        assert_equal(legacy.validateaddress(address)["isvalid"], False)
         scriptpq = bytes.fromhex(activated.getpqaddressinfo(address)["scriptPubKey"])
         assert_equal(len(scriptpq), 34)
         assert_equal(activated.getwalletinfo()["walletversion"], 180700)
@@ -314,6 +318,54 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert_equal(len(mined), 1)
         assert txid in activated.getblock(mined[0])["tx"]
         self.log.info("Encrypted PQ wallet generation, lock, restart, passphrase change, backup restore and spend passed")
+
+        # Fund a newly generated owned destination from the raw spend's
+        # OP_TRUE output, then exercise the normal wallet's balance and
+        # coin selection rather than the research signing RPC.
+        from test_framework.messages import CTransaction, FromHex
+        parent_tx = FromHex(CTransaction(), signed["hex"])
+        parent_tx.rehash()
+        receive = activated.getnewaddress("pq-receive", "mldsa65")
+        change_rpc = activated.getrawchangeaddress("mldsa65")
+        assert change_rpc.startswith("rgrlc1p") and change_rpc != receive
+        assert_equal(activated.validateaddress(change_rpc)["ismine"], True)
+        receive_script = bytes.fromhex(activated.getpqaddressinfo(receive)["scriptPubKey"])
+        wallet_funding = create_transaction(parent_tx, 0, b"", 20 * COIN, CScript(receive_script))
+        wallet_funding.rehash()
+        assert_equal(activated.sendrawtransaction(wallet_funding.serialize_with_witness().hex(), True), wallet_funding.hash)
+        assert_equal(len(activated.generatetoaddress(1, legacy_address, 1000000)), 1)
+        assert_equal(activated.getreceivedbyaddress(receive), 20)
+        assert_equal(activated.getbalance(), 20)
+        coins = activated.listunspent(1, 9999999, [receive])
+        assert_equal(len(coins), 1)
+        assert_equal(coins[0]["spendable"], True)
+        assert_equal(coins[0]["address"], receive)
+
+        destination = activated.getnewaddress("pq-destination", "mldsa65")
+        activated.settxfee(Decimal("0.001"))
+        normal_txid = activated.sendtoaddress(destination, 5)
+        decoded = activated.decoderawtransaction(activated.gettransaction(normal_txid)["hex"])
+        assert_equal(len(decoded["vin"]), 1)
+        assert_equal(decoded["vin"][0]["txid"], wallet_funding.hash)
+        assert_equal(len(decoded["vin"][0]["txinwitness"][0]), 3309 * 2)
+        assert_equal(len(decoded["vin"][0]["txinwitness"][1]), 1952 * 2)
+        outs = [o["scriptPubKey"]["hex"] for o in decoded["vout"]]
+        assert_equal(len(outs), 2)
+        assert all(s.startswith("5120") and len(s) == 68 for s in outs)
+        assert receive_script.hex() not in outs
+        assert bytes.fromhex(activated.getpqaddressinfo(destination)["scriptPubKey"]).hex() in outs
+        assert -activated.gettransaction(normal_txid)["fee"] >= Decimal("0.005")
+        mined = activated.generatetoaddress(1, legacy_address, 1000000)
+        assert normal_txid in activated.getblock(mined[0])["tx"]
+        assert_equal(activated.getreceivedbyaddress(destination), 5)
+        assert_equal(len(activated.listunspent(1)), 2)
+        assert all(o["address"].startswith("rgrlc1p") for o in activated.listunspent(1))
+        assert_equal(activated.getbalance(), 20 + activated.gettransaction(normal_txid)["fee"])
+        self.restart_node(0)
+        assert_equal(activated.getreceivedbyaddress(destination), 5)
+        assert_equal(len(activated.listunspent(1)), 2)
+        assert_equal(activated.validateaddress(receive)["ismine"], True)
+        self.log.info("ML-DSA-65 standard receive, balance, listunspent, sendtoaddress, PQ change, fee and restart passed")
 
 if __name__ == "__main__":
     MLDSA65Regtest().main()

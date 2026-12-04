@@ -233,7 +233,7 @@ UniValue getnewaddress(const JSONRPCRequest& request)
             "\nArguments:\n"
             "1. \"account\"        (string, optional) DEPRECATED. The account name for the address to be linked to. If not provided, the default account \"\" is used. It can also be set to the empty string \"\" to represent the default account. The account does not need to exist, it will be created if there is no account by the given name.\n"
             "2. \"address_type\"   (string, optional) The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\". Default is set by -addresstype.\n"
-            "   Experimental mldsa65 is available only in encrypted unlocked active opt-in regtest wallets; not supported by normal send/balance RPCs. Back up wallet.dat after each generated key.\n"
+            "   Experimental mldsa65 is available only in encrypted unlocked active opt-in regtest wallets; back up wallet.dat after each generated key and PQ change transaction.\n"
             "\nResult:\n"
             "\"address\"    (string) The new garlicoin address\n"
             "\nExamples:\n"
@@ -250,14 +250,10 @@ UniValue getnewaddress(const JSONRPCRequest& request)
 
     if (!request.params[1].isNull() && request.params[1].get_str() == "mldsa65") {
         EnsurePQWalletActive(pwallet, true);
-        if (!strAccount.empty())
-            throw JSONRPCError(RPC_INVALID_PARAMETER, "Experimental PQ addresses do not support accounts");
-        uint256 id;
-        if (!pwallet->GeneratePQKey(id))
-            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to persist encrypted ML-DSA-65 key");
-        const auto address = pq_address::EncodeWitness("rgrlc", 1, std::vector<uint8_t>(id.begin(), id.end()));
-        if (address.empty()) throw JSONRPCError(RPC_WALLET_ERROR, "PQ address encoding failed");
-        return address;
+        CTxDestination dest;
+        if (!pwallet->NewPQDestination(dest) || !pwallet->SetAddressBook(dest, strAccount, "receive"))
+            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to persist encrypted ML-DSA-65 address");
+        return EncodeDestination(dest);
     }
 
     OutputType output_type = g_address_type;
@@ -357,6 +353,13 @@ UniValue getrawchangeaddress(const JSONRPCRequest& request)
         pwallet->TopUpKeyPool();
     }
 
+    if (!request.params[0].isNull() && request.params[0].get_str() == "mldsa65") {
+        EnsurePQWalletActive(pwallet, true);
+        CTxDestination dest;
+        if (!pwallet->NewPQDestination(dest))
+            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to persist ML-DSA-65 change key");
+        return EncodeDestination(dest);
+    }
     OutputType output_type = g_change_type != OUTPUT_TYPE_NONE ? g_change_type : g_address_type;
     if (!request.params[0].isNull()) {
         output_type = ParseOutputType(request.params[0].get_str(), output_type);

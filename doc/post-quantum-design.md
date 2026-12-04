@@ -249,3 +249,42 @@ Linux x86_64 now builds wallet-enabled Core with pinned BDB; other
 platforms retain standalone crypto/address validation. All new behavior
 requires CI verification and independent security review. No release,
 mainnet/testnet activation, or client version bump.
+
+## Seventh increment — experimental standard wallet integration and Qt receive
+
+Encrypted key storage/restore passed in run 47328396856. This increment
+uses the existing WitnessUnknown destination for native v1/32 Bech32m
+only when regtest is explicitly opted in. Decode/encode identity stays
+stable during rewind for BDB loading; send/generation checks require the
+activation block. Old-checksum v1/32 aliases are rejected on opted-in
+regtest; ordinary networks and other legacy address types retain behavior.
+No production address activation.
+
+Wallet ownership recognizes only native owned PQ commitments, not
+P2SH-wrapped programs. Normal balance, history and listunspent use the
+existing wallet transaction bookkeeping; automatic spending requires
+confirmed PQ outputs and an active opt-in chain. New receiving addresses
+are saved to the address book. getrawchangeaddress supports mldsa65.
+Normal sendtoaddress can sign native PQ inputs (including mixed legacy
+inputs), with dummy fixed-size witnesses for fee estimation and actual
+sigop-adjusted virtual size, policy limit checked before signing.
+A selected PQ input requires PQ change: a size placeholder is replaced
+with a freshly generated, durably stored key before signing. An explicit
+non-PQ change destination is refused. No fundrawtransaction with PQ
+inputs, no generic signrawtransaction integration or fee bump for PQ
+inputs yet. No unconfirmed PQ input selection. Existing HD backups
+cannot restore independently random PQ keys; full backupwallet after
+new receive/change keys remains essential. Conservative production dust
+policy, selection optimization, GUI coin-control estimation and robust
+HD/keypool design remain open.
+
+Qt Receive dialog adds opt-in-regtest-only ML-DSA-65 checkbox using
+wallet unlock and persisted destination generation; existing send
+dialog shares standard wallet transaction construction. Warn about backup.
+Existing Qt CI now runs on research branch as a separate build workflow;
+not an automated interactive Qt end-to-end test. Functional Linux test
+adds normal wallet receive, ownership, balance, listunspent, fee, send,
+PQ change, mining and restart. All results pending. Full cross-platform
+integrated Core, independent security audit, production relay/dust
+policy and old release compatibility still required. No mainnet
+activation or version bump.

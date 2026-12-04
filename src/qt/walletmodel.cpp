@@ -15,6 +15,7 @@
 
 #include <base58.h>
 #include <chain.h>
+#include <chainparams.h>
 #include <keystore.h>
 #include <validation.h>
 #include <net.h> // for g_connman
@@ -689,6 +690,11 @@ bool WalletModel::isWalletEnabled()
 bool WalletModel::hdEnabled() const
 {
     return wallet->IsHDEnabled();
+}
+
+bool WalletModel::supportsPQResearch() const
+{
+    return Params().GetConsensus().MLDSA65Height >= 0;
 }
 
 OutputType WalletModel::getDefaultAddressType() const

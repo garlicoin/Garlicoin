@@ -60,8 +60,14 @@ isminetype IsMine(const CKeyStore &keystore, const CScript& scriptPubKey, bool& 
     {
     case TX_NONSTANDARD:
     case TX_NULL_DATA:
-    case TX_WITNESS_UNKNOWN:
         break;
+    case TX_WITNESS_UNKNOWN:
+    {
+        uint256 id;
+        if (sigversion == SIGVERSION_BASE && GetMLDSA65Commitment(scriptPubKey, id) && keystore.HavePQKey(id))
+            return ISMINE_SPENDABLE;
+        break;
+    }
     case TX_PUBKEY:
         keyID = CPubKey(vSolutions[0]).GetID();
         if (sigversion != SIGVERSION_BASE && vSolutions[0].size() != 33) {
@@ -101,6 +107,8 @@ isminetype IsMine(const CKeyStore &keystore, const CScript& scriptPubKey, bool& 
         CScriptID scriptID = CScriptID(uint160(vSolutions[0]));
         CScript subscript;
         if (keystore.GetCScript(scriptID, subscript)) {
+            // The new consensus rule explicitly disallows wrapped v1/32.
+            if (IsMLDSA65Script(subscript)) return ISMINE_NO;
             isminetype ret = IsMine(keystore, subscript, isInvalid);
             if (ret == ISMINE_SPENDABLE || ret == ISMINE_WATCH_SOLVABLE || (ret == ISMINE_NO && isInvalid))
                 return ret;

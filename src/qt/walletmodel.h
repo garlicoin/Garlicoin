@@ -208,6 +208,7 @@ public:
     bool hdEnabled() const;
 
     OutputType getDefaultAddressType() const;
+    bool supportsPQResearch() const;
 
     int getDefaultConfirmTarget() const;
 

@@ -13,6 +13,8 @@
 #include <wallet/coincontrol.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
+#include <consensus/tx_verify.h>
+#include <coins.h>
 #include <fs.h>
 #include <wallet/init.h>
 #include <key.h>
@@ -403,6 +405,48 @@ bool CWallet::HavePQKey(const uint256& id) const
 {
     LOCK(cs_wallet);
     return mapPQKeys.count(id) != 0;
+}
+
+bool CWallet::PQWalletActive() const
+{
+    AssertLockHeld(cs_main);
+    const auto& params = Params().GetConsensus();
+    return params.MLDSA65Height >= 0 && chainActive.Tip() &&
+           chainActive.Height() >= params.MLDSA65Height && IsWitnessEnabled(chainActive.Tip(), params);
+}
+
+bool CWallet::NewPQDestination(CTxDestination& dest)
+{
+    LOCK2(cs_main, cs_wallet);
+    if (!PQWalletActive()) return false;
+    uint256 id;
+    if (!GeneratePQKey(id)) return false;
+    WitnessUnknown pq{};
+    pq.version = 1;
+    pq.length = 32;
+    std::copy(id.begin(), id.end(), pq.program);
+    dest = pq;
+    return true;
+}
+
+bool CWallet::SignPQInput(const CTransaction& tx, unsigned int nIn, const CTxOut& prevout, SignatureData& data) const
+{
+    AssertLockHeld(cs_main);
+    if (!PQWalletActive() || nIn >= tx.vin.size()) return false;
+    uint256 id;
+    if (!GetMLDSA65Commitment(prevout.scriptPubKey, id)) return false;
+    mldsa65::Key key(nullptr, EVP_PKEY_free);
+    mldsa65::PublicKey pub{};
+    mldsa65::Signature sig{};
+    if (!GetPQKey(id, key) || !mldsa65::ExportPublic(key, pub)) return false;
+    const std::vector<unsigned char> program(id.begin(), id.end());
+    const uint256 digest = MLDSA65SignatureHash(program, tx, nIn, prevout.nValue);
+    if (!mldsa65::Sign(key, digest.begin(), digest.size(), sig)) return false;
+    data.scriptSig.clear();
+    data.scriptWitness.stack = {{sig.begin(), sig.end()}, {pub.begin(), pub.end()}};
+    return VerifyScript(data.scriptSig, prevout.scriptPubKey, &data.scriptWitness,
+                        STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_MLDSA65,
+                        TransactionSignatureChecker(&tx, nIn, prevout.nValue));
 }
 
 bool CWallet::GeneratePQKey(uint256& id)
@@ -2365,6 +2409,11 @@ void CWallet::AvailableCoins(std::vector<COutput> &vCoins, bool fOnlySafe, const
                     continue;
                 }
 
+                // Ownership remains stable across reorgs, but automatic spending
+                // of experimental PQ coins requires activation and confirmation.
+                if (IsMLDSA65Script(pcoin->tx->vout[i].scriptPubKey) &&
+                    (!PQWalletActive() || nDepth < 1)) continue;
+
                 bool fSpendableIn = ((mine & ISMINE_SPENDABLE) != ISMINE_NO) || (coinControl && coinControl->fAllowWatchOnly && (mine & ISMINE_WATCH_SOLVABLE) != ISMINE_NO);
                 bool fSolvableIn = (mine & (ISMINE_SPENDABLE | ISMINE_WATCH_SOLVABLE)) != ISMINE_NO;
 
@@ -2840,12 +2889,26 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
     FeeCalculation feeCalc;
     CAmount nFeeNeeded;
     unsigned int nBytes;
+    int64_t pqSigOpCost = 0;
     {
         std::set<CInputCoin> setCoins;
         LOCK2(cs_main, cs_wallet);
         {
             std::vector<COutput> vAvailableCoins;
             AvailableCoins(vAvailableCoins, true, &coin_control);
+            const bool pqExperiment = Params().GetConsensus().MLDSA65Height >= 0;
+            if (pqExperiment && !PQWalletActive()) {
+                for (const auto& recipient : vecSend) {
+                    if (IsMLDSA65Script(recipient.scriptPubKey)) {
+                        strFailReason = "ML-DSA-65 wallet activation required";
+                        return false;
+                    }
+                }
+                if (IsMLDSA65Script(GetScriptForDestination(coin_control.destChange))) {
+                    strFailReason = "ML-DSA-65 wallet activation required";
+                    return false;
+                }
+            }
 
             // Create change script that will be used if we need change
             // TODO: pass in scriptChange instead of reservekey so
@@ -2878,6 +2941,8 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                 LearnRelatedScripts(vchPubKey, change_type);
                 scriptChange = GetScriptForDestination(GetDestinationForKey(vchPubKey, change_type));
             }
+            const CScript legacyChange = scriptChange;
+            bool automaticPQChange = false;
             CTxOut change_prototype_txout(0, scriptChange);
             size_t change_prototype_size = GetSerializeSize(change_prototype_txout, SER_DISK, 0);
 
@@ -2941,6 +3006,31 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                     }
                 }
 
+                size_t pqInputs = 0;
+                for (const auto& coin : setCoins) {
+                    if (!pqExperiment || !IsMLDSA65Script(coin.txout.scriptPubKey)) continue;
+                    ++pqInputs;
+                    const CWalletTx* prev = GetWalletTx(coin.outpoint.hash);
+                    if (!PQWalletActive() || !prev || prev->GetDepthInMainChain() < 1 || !sign) {
+                        strFailReason = "PQ inputs require confirmed coins, active regtest and wallet signing";
+                        return false;
+                    }
+                }
+                if (pqInputs > 16) {
+                    strFailReason = "Too many ML-DSA-65 inputs";
+                    return false;
+                }
+                automaticPQChange = pqInputs && boost::get<CNoDestination>(&coin_control.destChange);
+                if (pqInputs && !automaticPQChange && !IsMLDSA65Script(legacyChange)) {
+                    strFailReason = "Explicit change for PQ inputs must also use ML-DSA-65";
+                    return false;
+                }
+                // A fixed-size placeholder is used only during estimation.
+                // Persist a real fresh PQ key before signing, if change exists.
+                scriptChange = automaticPQChange ? (CScript() << OP_1 << std::vector<unsigned char>(32)) : legacyChange;
+                change_prototype_txout.scriptPubKey = scriptChange;
+                change_prototype_size = GetSerializeSize(change_prototype_txout, SER_DISK, 0);
+
                 const CAmount nChange = nValueIn - nValueToSelect;
 
                 if (nChange > 0)
@@ -2996,7 +3086,20 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                     return false;
                 }
 
-                nBytes = GetVirtualTransactionSize(txNew);
+                pqSigOpCost = 0;
+                if (pqInputs) {
+                    CCoinsView dummy;
+                    CCoinsViewCache prevouts(&dummy);
+                    for (const auto& coin : setCoins)
+                        prevouts.AddCoin(coin.outpoint, Coin(coin.txout, 1, false), false);
+                    pqSigOpCost = GetTransactionSigOpCost(CTransaction(txNew), prevouts,
+                        STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_MLDSA65);
+                    if (pqSigOpCost > MAX_STANDARD_TX_SIGOPS_COST) {
+                        strFailReason = "Transaction exceeds experimental sigop budget";
+                        return false;
+                    }
+                }
+                nBytes = GetVirtualTransactionSize(txNew, pqSigOpCost);
 
                 // Remove scriptSigs to eliminate the fee calculation dummy signatures
                 for (auto& vin : txNew.vin) {
@@ -3076,6 +3179,16 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                 nFeeRet = nFeeNeeded;
                 continue;
             }
+
+            if (automaticPQChange && nChangePosInOut >= 0) {
+                CTxDestination change;
+                if (!NewPQDestination(change)) {
+                    strFailReason = "Failed to persist ML-DSA-65 change key";
+                    return false;
+                }
+                txNew.vout[nChangePosInOut].scriptPubKey = GetScriptForDestination(change);
+                reservekey.ReturnKey();
+            }
         }
 
         if (nChangePosInOut == -1) reservekey.ReturnKey(); // Return any reserved key if we don't have change
@@ -3089,7 +3202,10 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                 const CScript& scriptPubKey = coin.txout.scriptPubKey;
                 SignatureData sigdata;
 
-                if (!ProduceSignature(TransactionSignatureCreator(this, &txNewConst, nIn, coin.txout.nValue, SIGHASH_ALL), scriptPubKey, sigdata))
+                const bool signedInput = IsMLDSA65Script(scriptPubKey) ?
+                    SignPQInput(txNewConst, nIn, coin.txout, sigdata) :
+                    ProduceSignature(TransactionSignatureCreator(this, &txNewConst, nIn, coin.txout.nValue, SIGHASH_ALL), scriptPubKey, sigdata);
+                if (!signedInput)
                 {
                     strFailReason = _("Signing transaction failed");
                     return false;
@@ -3115,7 +3231,7 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
     if (gArgs.GetBoolArg("-walletrejectlongchains", DEFAULT_WALLET_REJECT_LONG_CHAINS)) {
         // Lastly, ensure this tx will pass the mempool's chain limits
         LockPoints lp;
-        CTxMemPoolEntry entry(wtxNew.tx, 0, 0, 0, false, 0, lp);
+        CTxMemPoolEntry entry(wtxNew.tx, 0, 0, 0, false, pqSigOpCost, lp);
         CTxMemPool::setEntries setAncestors;
         size_t nLimitAncestors = gArgs.GetArg("-limitancestorcount", DEFAULT_ANCESTOR_LIMIT);
         size_t nLimitAncestorSize = gArgs.GetArg("-limitancestorsize", DEFAULT_ANCESTOR_SIZE_LIMIT)*1000;

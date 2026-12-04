@@ -87,6 +87,23 @@ struct WitnessV0KeyHash : public uint160
     using uint160::uint160;
 };
 
+// Native experimental ML-DSA-65 script shape; not an activation check.
+inline bool GetMLDSA65Commitment(const CScript& script, uint256& id)
+{
+    int version;
+    std::vector<unsigned char> program;
+    if (!script.IsWitnessProgram(version, program) || version != 1 || program.size() != 32)
+        return false;
+    std::copy(program.begin(), program.end(), id.begin());
+    return true;
+}
+
+inline bool IsMLDSA65Script(const CScript& script)
+{
+    uint256 id;
+    return GetMLDSA65Commitment(script, id);
+}
+
 //! CTxDestination subtype to encode any future Witness version
 struct WitnessUnknown
 {

@@ -214,6 +214,16 @@
            </widget>
           </item>
           <item>
+           <widget class="QCheckBox" name="useMLDSA65">
+            <property name="toolTip">
+             <string>Experimental post-quantum address. Only for active opt-in regtest and encrypted wallets. Back up wallet.dat after generating a key.</string>
+            </property>
+            <property name="text">
+             <string>ML-DSA-65 (regtest only)</string>
+            </property>
+           </widget>
+          </item>
+          <item>
            <spacer name="horizontalSpacer_3">
             <property name="orientation">
              <enum>Qt::Horizontal</enum>
