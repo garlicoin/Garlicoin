@@ -72,3 +72,35 @@ Windows cross-build with native execution of the same-run executable.
 All use the pinned depends libcrypto. Results must be checked before the
 next stage. This is not a FIPS certification, full fuzz campaign,
 independent security audit or Core/consensus validation. No mainnet changes.
+
+## Third increment — isolated BIP350 address codec
+
+Expanded crypto validation passed in run 47311008451 on all five target
+platforms. The next increment adds explicit Bech32/Bech32m encoding and
+decoding to the existing bech32 module, preserving legacy API behavior
+for valid Bech32 strings. The old Decode intentionally rejects Bech32m.
+No changes to base58.cpp, wallet/RPC address acceptance, script execution,
+mempool policy, consensus flags or chain parameters.
+
+Research-only pq_address codec implements BIP350 version/checksum binding,
+canonical bit conversion, program bounds and network HRP checking.
+The high-level ML-DSA-65 encoder emits only rgrlc1p... using a 32-byte
+SHA256(raw public key) commitment. The generic syntax codec may encode
+other HRPs for tests; it does not confer any spending protection. Witness
+v1 is not enforced yet, including on regtest. Do not fund these outputs.
+The pre-existing legacy unknown-witness Bech32 behavior is deliberately
+unchanged at this stage and must be addressed with activation-aware policy
+in a later increment.
+
+Tests cover BIP173/BIP350 checksum and witness vectors, wrong checksum
+family, invalid padding/length/version, complete version/length matrix,
+GRLC network prefixes, commitment roundtrip and single-character errors.
+The existing five-platform research CI also runs these tests, and Linux
+x86_64 additionally builds Core and runs existing Bech32/Base58 suites
+plus a regression that rejects the new Bech32m recipients before activation.
+The standalone address module is not linked into the normal Core build.
+
+Before consensus implementation: inspect CI results; complete independent
+ML-DSA differential verification and review provider/secret-memory handling;
+specify canonical witness structure, transaction digest and validation
+cost rules. No activation or release approved.

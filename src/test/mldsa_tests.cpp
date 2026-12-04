@@ -260,6 +260,8 @@ static void MalformedInputs()
     std::cout << "PASS: systematic malformed input tests\n";
 }
 
+void RunAddressTests();
+
 int main(int argc, char** argv)
 {
     Require(argc == 4, "usage: mldsa_tests KEYGEN SIGGEN SIGVER");
@@ -267,5 +269,6 @@ int main(int argc, char** argv)
     KeygenKats(argv[1]);
     SignatureKats(argv[2], argv[3]);
     MalformedInputs();
+    RunAddressTests();
     return 0;
 }

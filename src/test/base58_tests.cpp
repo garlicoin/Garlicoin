@@ -204,4 +204,17 @@ BOOST_AUTO_TEST_CASE(base58_keys_invalid)
 }
 
 
+// Research addresses must not become normal recipients before activation.
+// The existing wallet/RPC destination decoder remains Bech32-only.
+BOOST_AUTO_TEST_CASE(pq_research_addresses_disabled)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    const auto test = CreateChainParams(CBaseChainParams::TESTNET);
+    const auto reg = CreateChainParams(CBaseChainParams::REGTEST);
+    BOOST_CHECK(!IsValidDestinationString("grlc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sp5hcr0", *main));
+    BOOST_CHECK(!IsValidDestinationString("tgrlc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0s74rmyy", *test));
+    BOOST_CHECK(!IsValidDestinationString("rgrlc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slekf58", *reg));
+    BOOST_CHECK(IsValidDestinationString("grlc1qqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0strh3mn", *main));
+}
+
 BOOST_AUTO_TEST_SUITE_END()

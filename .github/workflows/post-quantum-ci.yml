@@ -18,7 +18,7 @@ jobs:
   mldsa65:
     name: ML-DSA-65 / ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 100
+    timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
@@ -110,7 +110,7 @@ jobs:
           test -f "$prefix/lib/libcrypto.a"
           grep -q 'OpenSSL 3.5.9' "$prefix/include/openssl/opensslv.h"
           mkdir -p pq-bin
-          args=(-std=c++11 -O2 -Wall -Wextra -Werror -I src -I "$prefix/include" src/crypto/mldsa.cpp src/test/mldsa_tests.cpp "$prefix/lib/libcrypto.a")
+          args=(-std=c++11 -O2 -Wall -Wextra -Werror -I src -I "$prefix/include" src/crypto/mldsa.cpp src/crypto/pq_address.cpp src/bech32.cpp src/test/mldsa_tests.cpp src/test/pq_address_tests.cpp "$prefix/lib/libcrypto.a")
           case "${{ matrix.label }}" in
             windows-cross-build)
               x86_64-w64-mingw32-g++ "${args[@]}" -static -lws2_32 -lgdi32 -lcrypt32 -lbcrypt -ladvapi32 -luser32 -o pq-bin/mldsa-tests.exe
@@ -123,7 +123,7 @@ jobs:
               ;;
           esac
 
-      - name: Run NIST KATs and negative tests natively
+      - name: Run NIST KATs and address tests natively
         if: matrix.label != 'windows-cross-build'
         run: pq-bin/mldsa-tests pq-fixtures/keygen.txt pq-fixtures/siggen.txt pq-fixtures/sigver.txt
 
@@ -136,9 +136,21 @@ jobs:
           set -euo pipefail
           prefix="$PWD/depends/$HOST"
           c++ -std=c++11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer -fsanitize=address,undefined \
-            -I src -I "$prefix/include" src/crypto/mldsa.cpp src/test/mldsa_tests.cpp "$prefix/lib/libcrypto.a" \
+            -I src -I "$prefix/include" src/crypto/mldsa.cpp src/crypto/pq_address.cpp src/bech32.cpp src/test/mldsa_tests.cpp src/test/pq_address_tests.cpp "$prefix/lib/libcrypto.a" \
             -pthread -ldl -o pq-bin/mldsa-sanitized
           pq-bin/mldsa-sanitized pq-fixtures/keygen.txt pq-fixtures/siggen.txt pq-fixtures/sigver.txt
+
+      - name: Core legacy address regression and pre-activation safety
+        if: matrix.label == 'linux-x86_64'
+        run: |
+          set -euo pipefail
+          ./autogen.sh
+          CONFIG_SITE="$PWD/depends/$HOST/share/config.site" ./configure \
+            --disable-wallet --without-gui --without-miniupnpc --disable-zmq --enable-sse2
+          make -j2
+          make -j2 -C src test/test_garlicoin
+          src/test/test_garlicoin --run_test=bech32_tests
+          src/test/test_garlicoin --run_test=base58_tests
 
       - name: Upload Windows test executable and public fixtures
         if: matrix.label == 'windows-cross-build'
