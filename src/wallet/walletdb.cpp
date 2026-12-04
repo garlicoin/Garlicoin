@@ -88,12 +88,22 @@ bool CWalletDB::WriteCryptedKey(const CPubKey& vchPubKey,
     return true;
 }
 
-bool CWalletDB::WritePQKey(const uint256& id, const std::vector<unsigned char>& record, uint32_t next)
+bool CWalletDB::WritePQPool(const std::vector<uint256>& pool, uint32_t next)
 {
-    if (record.size() != 60 || next == 0 || next > CWallet::PQ_MAX_KEYS || !batch.TxnBegin()) return false;
-    if (!WriteMinVersion(FEATURE_PQ_DETERMINISTIC) ||
-        !WriteIC(std::string("pqnext65v1"), next) ||
-        !WriteIC(std::make_pair(std::string("pqkey65v1"), id), record, false)) {
+    if (pool.size() != CWallet::PQ_MAX_KEYS || next > CWallet::PQ_MAX_KEYS || !batch.TxnBegin()) return false;
+    if (!WriteMinVersion(FEATURE_PQ_AUTORECOVERY) ||
+        !WriteIC(std::string("pqpool65v1"), pool, false) ||
+        (next != 0 && !WriteIC(std::string("pqnext65v1"), next))) {
+        batch.TxnAbort();
+        return false;
+    }
+    return batch.TxnCommit(DB_TXN_SYNC);
+}
+
+bool CWalletDB::WritePQNext(uint32_t next)
+{
+    if (next == 0 || next > CWallet::PQ_MAX_KEYS || !batch.TxnBegin()) return false;
+    if (!WriteIC(std::string("pqnext65v1"), next)) {
         batch.TxnAbort();
         return false;
     }
@@ -436,6 +446,15 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             }
             wss.fIsEncrypted = true;
         }
+        else if (strType == "pqpool65v1")
+        {
+            std::vector<uint256> pool;
+            ssValue >> pool;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQPool(pool)) {
+                strErr = "Error reading deterministic PQ wallet public pool";
+                return false;
+            }
+        }
         else if (strType == "pqnext65v1")
         {
             uint32_t next;
@@ -548,7 +567,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
 bool CWalletDB::IsKeyType(const std::string& strType)
 {
     return (strType== "key" || strType == "wkey" ||
-            strType == "mkey" || strType == "ckey" || strType == "pqkey65v1" || strType == "pqnext65v1");
+            strType == "mkey" || strType == "ckey" || strType == "pqkey65v1" || strType == "pqnext65v1" || strType == "pqpool65v1");
 }
 
 DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
@@ -563,7 +582,8 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         if (batch.Read((std::string)"minversion", nMinVersion))
         {
             if (nMinVersion > CLIENT_VERSION &&
-                !((nMinVersion == FEATURE_PQ_EXPERIMENT || nMinVersion == FEATURE_PQ_DETERMINISTIC) &&
+                !((nMinVersion == FEATURE_PQ_EXPERIMENT || nMinVersion == FEATURE_PQ_DETERMINISTIC ||
+                   nMinVersion == FEATURE_PQ_AUTORECOVERY) &&
                   Params().GetConsensus().MLDSA65Height >= 0))
                 return DB_TOO_NEW;
             pwallet->LoadMinVersion(nMinVersion);
@@ -623,7 +643,8 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
     if (!pwallet->ValidPQIndex() ||
         (pwallet->HasPQKeys() && (!pwallet->IsCrypted() ||
          (pwallet->GetVersion() != FEATURE_PQ_EXPERIMENT &&
-          pwallet->GetVersion() != FEATURE_PQ_DETERMINISTIC) ||
+          pwallet->GetVersion() != FEATURE_PQ_DETERMINISTIC &&
+          pwallet->GetVersion() != FEATURE_PQ_AUTORECOVERY) ||
          Params().GetConsensus().MLDSA65Height < 0)))
         return DB_CORRUPT;
 
@@ -675,7 +696,8 @@ DBErrors CWalletDB::FindWalletTx(std::vector<uint256>& vTxHash, std::vector<CWal
         if (batch.Read((std::string)"minversion", nMinVersion))
         {
             if (nMinVersion > CLIENT_VERSION &&
-                !((nMinVersion == FEATURE_PQ_EXPERIMENT || nMinVersion == FEATURE_PQ_DETERMINISTIC) &&
+                !((nMinVersion == FEATURE_PQ_EXPERIMENT || nMinVersion == FEATURE_PQ_DETERMINISTIC ||
+                   nMinVersion == FEATURE_PQ_AUTORECOVERY) &&
                   Params().GetConsensus().MLDSA65Height >= 0))
                 return DB_TOO_NEW;
         }
@@ -844,7 +866,8 @@ bool CWalletDB::RecoverKeysOnlyFilter(void *callbackData, CDataStream ssKey, CDa
         try {
             int version;
             ssValue >> version;
-            return version == FEATURE_PQ_EXPERIMENT || version == FEATURE_PQ_DETERMINISTIC;
+            return version == FEATURE_PQ_EXPERIMENT || version == FEATURE_PQ_DETERMINISTIC ||
+                   version == FEATURE_PQ_AUTORECOVERY;
         } catch (...) { return false; }
     }
     if (!IsKeyType(strType) && strType != "hdchain")

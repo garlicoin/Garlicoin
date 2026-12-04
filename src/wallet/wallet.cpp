@@ -398,13 +398,13 @@ bool CWallet::LoadPQKey(const uint256& id, const std::vector<unsigned char>& rec
 bool CWallet::HasPQKeys() const
 {
     LOCK(cs_wallet);
-    return !mapPQKeys.empty();
+    return !mapPQKeys.empty() || !vPQPool.empty();
 }
 
 bool CWallet::HavePQKey(const uint256& id) const
 {
     LOCK(cs_wallet);
-    return mapPQKeys.count(id) != 0;
+    return mapPQKeys.count(id) != 0 || mapPQPool.count(id) != 0;
 }
 
 bool CWallet::PQWalletActive() const
@@ -418,7 +418,7 @@ bool CWallet::PQWalletActive() const
 bool CWallet::NewPQDestination(CTxDestination& dest)
 {
     LOCK2(cs_main, cs_wallet);
-    if (!PQWalletActive()) return false;
+    if (!PQWalletActive() || IsLocked() || !RecoverPQAutomatically()) return false;
     uint256 id;
     if (!GeneratePQKey(id)) return false;
     WitnessUnknown pq{};
@@ -457,9 +457,25 @@ bool CWallet::LoadPQNextIndex(uint32_t next)
     return true;
 }
 
+bool CWallet::LoadPQPool(const std::vector<uint256>& pool)
+{
+    LOCK(cs_wallet);
+    if (!vPQPool.empty() || pool.size() != PQ_MAX_KEYS) return false;
+    std::map<uint256, uint32_t> indexed;
+    for (uint32_t i = 0; i < pool.size(); ++i) {
+        if (!indexed.emplace(pool[i], i).second) return false;
+    }
+    vPQPool = pool;
+    mapPQPool.swap(indexed);
+    return true;
+}
+
 bool CWallet::ValidPQIndex() const
 {
     LOCK(cs_wallet);
+    if (nWalletVersion == FEATURE_PQ_AUTORECOVERY)
+        return vPQPool.size() == PQ_MAX_KEYS && nPQNextIndex <= PQ_MAX_KEYS;
+    if (!vPQPool.empty()) return false;
     if (nWalletVersion == FEATURE_PQ_DETERMINISTIC)
         return nPQNextIndex > 0 && nPQNextIndex <= PQ_MAX_KEYS && mapPQKeys.size() >= nPQNextIndex;
     return nPQNextIndex == 0;
@@ -468,48 +484,124 @@ bool CWallet::ValidPQIndex() const
 uint32_t CWallet::GetPQNextIndex() const
 {
     LOCK(cs_wallet);
-    return nPQNextIndex;
+    uint32_t next = nPQNextIndex;
+    // Include spent, unconfirmed and disconnected wallet transactions:
+    // do not recycle addresses observed in any retained wallet history.
+    if (!mapPQPool.empty()) {
+        for (const auto& entry : mapWallet) {
+            for (const auto& out : entry.second.tx->vout) {
+                uint256 id;
+                if (!GetMLDSA65Commitment(out.scriptPubKey, id)) continue;
+                const auto it = mapPQPool.find(id);
+                if (it != mapPQPool.end()) next = std::max(next, it->second + 1);
+            }
+        }
+    }
+    return next;
+}
+
+bool CWallet::DerivePQKey(uint32_t index, uint256& id, mldsa65::Key& key) const
+{
+    AssertLockHeld(cs_wallet);
+    key.reset();
+    if (index >= PQ_MAX_KEYS) return false;
+    CKeyingMaterial plain;
+    if (!DerivePQSeed(index, plain) || plain.size() != mldsa65::SEED_SIZE) return false;
+    ScopedPQSeed seed;
+    std::copy(plain.begin(), plain.end(), seed.value.begin());
+    auto derived = mldsa65::FromSeed(seed.value);
+    mldsa65::PublicKey pub{};
+    mldsa65::KeyHash commitment{};
+    if (!derived || !mldsa65::ExportPublic(derived, pub) ||
+        !mldsa65::PublicKeyHash(pub, commitment)) return false;
+    std::copy(commitment.begin(), commitment.end(), id.begin());
+    key = std::move(derived);
+    return true;
+}
+
+bool CWallet::RecoverPQAutomatically()
+{
+    LOCK2(cs_main, cs_wallet);
+    // No new behavior on ordinary wallets/networks, or before activation.
+    if (!PQWalletActive()) return true;
+    if (!IsCrypted() || IsLocked() || nWalletVersion > FEATURE_PQ_AUTORECOVERY) return false;
+    if (fPQPoolVerified) return true;
+
+    const bool newPool = vPQPool.empty();
+    // A public pool restored from disk is verified against the unlocked
+    // root once per process before it is trusted for signing/issuance.
+    std::vector<uint256> derived;
+    derived.reserve(PQ_MAX_KEYS);
+    for (uint32_t i = 0; i < PQ_MAX_KEYS; ++i) {
+        uint256 id;
+        mldsa65::Key key(nullptr, EVP_PKEY_free);
+        if (!DerivePQKey(i, id, key)) return false;
+        derived.push_back(id);
+    }
+    if (!newPool) {
+        if (vPQPool != derived) return false;
+        fPQPoolVerified = true;
+        return true;
+    }
+
+    // Before installing a newly derived pool, reserve the full historical
+    // scan and require all blocks. Never advertise successful recovery on
+    // incomplete history. Existing random keys remain untouched.
+    WalletRescanReserver reserver(this);
+    if (!reserver.reserve()) return false;
+    for (const CBlockIndex* index = chainActive.Tip(); index; index = index->pprev) {
+        if (!(index->nStatus & BLOCK_HAVE_DATA)) return false;
+    }
+    if (!LoadPQPool(derived)) return false;
+    MarkDirty();
+    const auto rollbackPool = [this]() {
+        vPQPool.clear();
+        mapPQPool.clear();
+        MarkDirty();
+    };
+    if (ScanForWalletTransactions(chainActive.Genesis(), chainActive.Tip(), reserver, true) ||
+        IsAbortingRescan()) {
+        rollbackPool();
+        return false;
+    }
+    // Include pending receives/spends that predate key discovery.
+    for (const auto& entry : mempool.infoAll())
+        TransactionAddedToMempool(entry.tx);
+    MarkDirty();
+    const uint32_t next = GetPQNextIndex();
+    CWalletDB db(*dbw);
+    if (!db.WritePQPool(derived, next)) {
+        rollbackPool();
+        return false;
+    }
+    nPQNextIndex = next;
+    LoadMinVersion(FEATURE_PQ_AUTORECOVERY);
+    fPQPoolVerified = true;
+    return true;
 }
 
 bool CWallet::RecoverPQKeys(uint32_t count)
 {
     LOCK2(cs_main, cs_wallet);
-    if (!PQWalletActive() || !IsCrypted() || IsLocked() || count > PQ_MAX_KEYS ||
-        (count > nPQNextIndex && count - nPQNextIndex > PQ_RECOVERY_BATCH)) return false;
-    // Each child commits independently. Retry resumes at the committed
-    // counter, never rolls it back.
-    while (nPQNextIndex < count) {
-        uint256 id;
-        if (!GeneratePQKey(id)) return false;
-    }
+    if (!PQWalletActive() || !IsCrypted() || IsLocked() ||
+        count > PQ_MAX_KEYS || !RecoverPQAutomatically()) return false;
+    const uint32_t next = std::max(count, GetPQNextIndex());
+    if (next <= nPQNextIndex) return true;
+    if (!CWalletDB(*dbw).WritePQNext(next)) return false;
+    nPQNextIndex = next;
     return true;
 }
 
 bool CWallet::GeneratePQKey(uint256& id)
 {
-    LOCK(cs_wallet);
-    if (Params().GetConsensus().MLDSA65Height < 0 || !IsCrypted() || IsLocked() ||
-        nWalletVersion > FEATURE_PQ_DETERMINISTIC || nPQNextIndex >= PQ_MAX_KEYS) return false;
-    CKeyingMaterial plain;
-    if (!DerivePQSeed(nPQNextIndex, plain) || plain.size() != mldsa65::SEED_SIZE) return false;
-    ScopedPQSeed seed;
-    std::copy(plain.begin(), plain.end(), seed.value.begin());
-    auto key = mldsa65::FromSeed(seed.value);
-    mldsa65::PublicKey pub{};
-    mldsa65::KeyHash commitment{};
-    if (!key || !mldsa65::ExportPublic(key, pub) ||
-        !mldsa65::PublicKeyHash(pub, commitment)) return false;
-    std::copy(commitment.begin(), commitment.end(), id.begin());
-    if (mapPQKeys.count(id)) return false;
-    std::vector<unsigned char> encrypted;
-    if (!WrapPQSeed(id, plain, encrypted)) return false;
-    // Atomically persist key, counter and downgrade guard before returning
-    // an address. Old random records remain unchanged.
-    CWalletDB db(*dbw);
-    if (!db.WritePQKey(id, encrypted, nPQNextIndex + 1)) return false;
-    mapPQKeys.emplace(id, std::move(encrypted));
-    ++nPQNextIndex;
-    LoadMinVersion(FEATURE_PQ_DETERMINISTIC);
+    LOCK2(cs_main, cs_wallet);
+    if (!PQWalletActive() || !IsCrypted() || IsLocked() || !RecoverPQAutomatically()) return false;
+    const uint32_t next = GetPQNextIndex();
+    if (next >= PQ_MAX_KEYS || vPQPool.size() != PQ_MAX_KEYS) return false;
+    // Commit the issuance counter before returning an address.
+    if (!CWalletDB(*dbw).WritePQNext(next + 1)) return false;
+    nPQNextIndex = next + 1;
+    id = vPQPool[next];
     return true;
 }
 
@@ -517,8 +609,18 @@ bool CWallet::GetPQKey(const uint256& id, mldsa65::Key& key) const
 {
     LOCK(cs_wallet);
     key.reset();
+    if (IsLocked()) return false;
     const auto it = mapPQKeys.find(id);
-    if (it == mapPQKeys.end() || IsLocked()) return false;
+    if (it == mapPQKeys.end()) {
+        const auto child = mapPQPool.find(id);
+        if (!fPQPoolVerified || child == mapPQPool.end()) return false;
+        uint256 commitment;
+        mldsa65::Key derived(nullptr, EVP_PKEY_free);
+        if (!DerivePQKey(child->second, commitment, derived) || commitment != id) return false;
+        key = std::move(derived);
+        return true;
+    }
+    // Legacy random and earlier deterministic encrypted seed records.
     CKeyingMaterial plain;
     if (!UnwrapPQSeed(id, it->second, plain) || plain.size() != mldsa65::SEED_SIZE) return false;
     ScopedPQSeed seed;
@@ -4301,7 +4403,7 @@ CWallet* CWallet::CreateWalletFromFile(const std::string walletFile)
 
         // No need to read and scan block if block was created before
         // our wallet birthday (as adjusted for block time variability)
-        while (pindexRescan && walletInstance->nTimeFirstKey && (pindexRescan->GetBlockTime() < (walletInstance->nTimeFirstKey - TIMESTAMP_WINDOW))) {
+        while (pindexRescan && walletInstance->vPQPool.empty() && walletInstance->nTimeFirstKey && (pindexRescan->GetBlockTime() < (walletInstance->nTimeFirstKey - TIMESTAMP_WINDOW))) {
             pindexRescan = chainActive.Next(pindexRescan);
         }
 
@@ -4312,7 +4414,11 @@ CWallet* CWallet::CreateWalletFromFile(const std::string walletFile)
                 InitError(_("Failed to rescan the wallet during initialization"));
                 return nullptr;
             }
-            walletInstance->ScanForWalletTransactions(pindexRescan, nullptr, reserver, true);
+            CBlockIndex* failed = walletInstance->ScanForWalletTransactions(pindexRescan, nullptr, reserver, true);
+            if (!walletInstance->vPQPool.empty() && (failed || walletInstance->IsAbortingRescan())) {
+                InitError(_("Incomplete post-quantum wallet rescan; full block history is required"));
+                return nullptr;
+            }
         }
         LogPrintf(" rescan      %15dms\n", GetTimeMillis() - nStart);
         walletInstance->SetBestChain(chainActive.GetLocator());

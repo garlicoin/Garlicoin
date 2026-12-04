@@ -376,3 +376,42 @@ batch/idempotence, rescan, UTXO and balance equality, restart and spend.
 Production automatic discovery/keypool/GUI recovery, independent
 review, fault injection and migration validation remain open.
 No consensus, activation or client version change.
+
+
+## PQ-02 follow-up — automatic recovery (supersedes manual procedure)
+
+Opt-in active regtest only. Unlock through RPC or Qt automatically derives
+all 10000 public commitments of the existing v1 sequence if not already
+stored, then scans the complete active chain and current mempool. This
+is exhaustive over the deliberately bounded research namespace, not a
+gap-limit heuristic. A failure to read history, derive keys, reserve the
+scan or commit the public pool prevents successful unlock/issuance.
+The public pool and experimental minversion 180702 are written in one
+synchronous BDB transaction after the scan. Future unlocks rederive and
+verify the pool once per process; no repeated full historical scan for
+a stored pool. The pool is available while locked, including during
+normal startup catch-up. New private children are derived on demand;
+old encrypted per-key records remain readable. The pool reveals address
+linkage to anyone with the wallet file; protect backups.
+
+Before issuing a new address, advance past both the durable counter
+and all matching outputs in retained wallet history (spent, pending and
+disconnected included). Durably reserve the next index before return.
+An address issued but never seen on-chain or in retained records cannot
+be distinguished from an unused index in an older backup: such addresses
+may be reissued after restoration. All remain recognized within the
+pool, including late deposits, and do not require a separate index file.
+The optional recoverpqkeys count RPC now reserves an explicit prefix
+for advanced users who know their old issuance high-water mark, not a
+required recovery step. No old random seed can be reconstructed from a
+backup lacking it. Backups made before encryption cannot recover this
+root. No mainnet support, consensus change, or client version bump.
+
+Functional test restores a pre-unlock encrypted backup after a gap of
+64 unused addresses and funded receive/change, without any recovery
+RPC or rescan command. It compares exact UTXOs and balance, then restores
+a second backup containing the public pool and verifies a subsequent
+receive while locked, new issuance and actual spend. Full-pool creation
+and verification cost, GUI responsiveness and failure injection remain
+release-validation requirements; this bounded experiment is not a
+production wallet design.

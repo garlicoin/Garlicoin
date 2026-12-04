@@ -315,9 +315,9 @@ class MLDSA65Regtest(BitcoinTestFramework):
         activated.node_encrypt_wallet(passphrase)
         self.start_node(0)
         assert_raises_rpc_error(-13, "walletpassphrase", activated.getnewaddress, "", "mldsa65")
-        activated.walletpassphrase(passphrase, 600)
         early_backup = os.path.join(self.options.tmpdir, "pq-before-first-key.dat")
         activated.backupwallet(early_backup)
+        activated.walletpassphrase(passphrase, 600)
         assert_equal(activated.getwalletinfo()["pq_next_index"], 0)
         address = activated.getnewaddress("", "mldsa65")
         assert address.startswith("rgrlc1p")
@@ -327,7 +327,7 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert_equal(legacy.validateaddress(address)["isvalid"], False)
         scriptpq = bytes.fromhex(activated.getpqaddressinfo(address)["scriptPubKey"])
         assert_equal(len(scriptpq), 34)
-        assert_equal(activated.getwalletinfo()["walletversion"], 180701)
+        assert_equal(activated.getwalletinfo()["walletversion"], 180702)
         assert_equal(activated.getwalletinfo()["pq_next_index"], 1)
         assert_raises_rpc_error(-4, "backupwallet", activated.dumpwallet,
                                 os.path.join(self.options.tmpdir, "unsupported-pq-dump.txt"))
@@ -419,44 +419,70 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert_equal(activated.validateaddress(receive)["ismine"], True)
         self.log.info("ML-DSA-65 standard receive, balance, listunspent, sendtoaddress, PQ change, fee and restart passed")
 
-        # Restore an encrypted copy made before any PQ key. Recover later
-        # receive and automatic change, even after a passphrase change.
+        # Large unused gap, then an actual receive/change. A finite gap
+        # heuristic would miss this funded address.
+        activated.walletpassphrase(passphrase, 600)
+        for _ in range(64):
+            activated.getnewaddress("", "mldsa65")
+        gap_target = activated.getnewaddress("", "mldsa65")
+        activated.settxfee(Decimal("0.001"))
+        gap_txid = activated.sendtoaddress(gap_target, 1)
+        mined = activated.generatetoaddress(1, legacy_address, 1000000)
+        assert gap_txid in activated.getblock(mined[0])["tx"]
         expected_coins = sorted((o["txid"], o["vout"], o["amount"], o["address"])
                                 for o in activated.listunspent(1))
         expected_balance = activated.getbalance()
-        assert_equal(activated.getwalletinfo()["pq_next_index"], 5)
-        activated.walletpassphrase(passphrase, 600)
+        funded_next = activated.getwalletinfo()["pq_next_index"]
+        assert funded_next > 64
+
+        # A later unused address must be recognized too. Prepare a signed
+        # external-to-the-restored-wallet transaction to deliver while locked.
         activated.walletpassphrasechange(passphrase, "pq-recovery-new-passphrase")
         future_address = activated.getnewaddress("", "mldsa65")
-        assert_equal(activated.getwalletinfo()["pq_next_index"], 6)
+        source = activated.listunspent(1)[0]
+        late_raw = activated.createrawtransaction(
+            [{"txid": source["txid"], "vout": source["vout"]}],
+            {future_address: source["amount"] - Decimal("0.01")})
+        late_signed = activated.signpqrawtransaction(late_raw)
+        assert_equal(late_signed["complete"], True)
+
+        # Restore a real encrypted copy created before the first unlock
+        # and before ANY PQ key. No recovery RPC or manual rescan.
         self.stop_node(0)
         shutil.copyfile(early_backup, wallet_path)
         self.start_node(0)
         assert_equal(activated.getwalletinfo()["pq_next_index"], 0)
         assert_equal(activated.getpqaddressinfo(address)["known"], False)
-        assert_raises_rpc_error(-13, "walletpassphrase", activated.recoverpqkeys, 6)
         activated.walletpassphrase(passphrase, 600)
-        assert_raises_rpc_error(-8, "Invalid PQ recovery", activated.recoverpqkeys, 1025)
-        assert_equal(activated.recoverpqkeys(3)["restored"], 3)
-        assert_equal(activated.recoverpqkeys(6)["restored"], 3)
-        assert_equal(activated.recoverpqkeys(6)["restored"], 0)
-        assert_equal(activated.recoverpqkeys(2)["next_index"], 6)
-        for recovered in (address, receive, change_rpc, destination, future_address):
+        assert_equal(activated.getwalletinfo()["pq_next_index"], funded_next)
+        for recovered in (address, receive, change_rpc, destination, gap_target, future_address):
             assert_equal(activated.getpqaddressinfo(recovered)["known"], True)
-        activated.rescanblockchain(0)
         assert_equal(activated.getbalance(), expected_balance)
         assert_equal(sorted((o["txid"], o["vout"], o["amount"], o["address"])
                             for o in activated.listunspent(1)), expected_coins)
-        self.restart_node(0)
-        assert_equal(activated.getwalletinfo()["pq_next_index"], 6)
+
+        # A second restore from a backup already containing the public
+        # pool must recognize newly funded keys even before unlocking.
+        pool_backup = os.path.join(self.options.tmpdir, "pq-public-pool-backup.dat")
+        activated.backupwallet(pool_backup)
+        activated.walletlock()
+        late_txid = activated.sendrawtransaction(late_signed["hex"], True)
+        mined = activated.generatetoaddress(1, legacy_address, 1000000)
+        assert late_txid in activated.getblock(mined[0])["tx"]
+        self.stop_node(0)
+        shutil.copyfile(pool_backup, wallet_path)
+        self.start_node(0)
+        assert_equal(activated.getpqaddressinfo(future_address)["known"], True)
+        assert_equal(activated.getreceivedbyaddress(future_address), source["amount"] - Decimal("0.01"))
+        assert activated.getwalletinfo()["pq_next_index"] > funded_next
         activated.walletpassphrase(passphrase, 600)
         next_address = activated.getnewaddress("", "mldsa65")
-        assert next_address not in (address, receive, change_rpc, destination, future_address)
+        assert next_address not in (address, receive, change_rpc, destination, gap_target, future_address)
         activated.settxfee(Decimal("0.001"))
-        recovered_spend = activated.sendtoaddress(next_address, 6)
+        recovered_spend = activated.sendtoaddress(next_address, 1)
         mined = activated.generatetoaddress(1, legacy_address, 1000000)
         assert recovered_spend in activated.getblock(mined[0])["tx"]
-        self.log.info("ML-DSA-65 deterministic recovery from pre-PQ encrypted backup, receive/change, rescan, restart and spend passed")
+        self.log.info("ML-DSA-65 automatic pre-PQ backup recovery, large gap, locked late receive, pool backup restore and spend passed")
 
 if __name__ == "__main__":
     MLDSA65Regtest().main()

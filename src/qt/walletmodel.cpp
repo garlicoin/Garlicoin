@@ -381,7 +381,7 @@ bool WalletModel::setWalletEncrypted(bool encrypted, const SecureString &passphr
     }
 }
 
-bool WalletModel::setWalletLocked(bool locked, const SecureString &passPhrase)
+bool WalletModel::setWalletLocked(bool locked, const SecureString &passPhrase, QString* error)
 {
     if(locked)
     {
@@ -390,8 +390,15 @@ bool WalletModel::setWalletLocked(bool locked, const SecureString &passPhrase)
     }
     else
     {
-        // Unlock
-        return wallet->Unlock(passPhrase);
+        // Use the same automatic recovery path as walletpassphrase.
+        LOCK2(cs_main, wallet->cs_wallet);
+        if (!wallet->Unlock(passPhrase)) return false;
+        if (!wallet->RecoverPQAutomatically()) {
+            wallet->Lock();
+            if (error) *error = tr("Automatic post-quantum wallet recovery failed. Complete block history and a working cryptographic backend are required.");
+            return false;
+        }
+        return true;
     }
 }
 

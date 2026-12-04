@@ -182,7 +182,8 @@ public:
     bool WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata &keyMeta);
     bool WriteCryptedKey(const CPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret, const CKeyMetadata &keyMeta);
     bool WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey);
-    bool WritePQKey(const uint256& id, const std::vector<unsigned char>& record, uint32_t next);
+    bool WritePQPool(const std::vector<uint256>& pool, uint32_t next);
+    bool WritePQNext(uint32_t next);
 
     bool WriteCScript(const uint160& hash, const CScript& redeemScript);
 

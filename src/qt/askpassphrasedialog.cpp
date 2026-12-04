@@ -152,17 +152,19 @@ void AskPassphraseDialog::accept()
             QDialog::reject(); // Cancelled
         }
         } break;
-    case Unlock:
-        if(!model->setWalletLocked(false, oldpass))
+    case Unlock: {
+        QString recoveryError;
+        if(!model->setWalletLocked(false, oldpass, &recoveryError))
         {
             QMessageBox::critical(this, tr("Wallet unlock failed"),
-                                  tr("The passphrase entered for the wallet decryption was incorrect."));
+                                  recoveryError.isEmpty() ? tr("The passphrase entered for the wallet decryption was incorrect.") : recoveryError);
         }
         else
         {
             QDialog::accept(); // Success
         }
         break;
+    }
     case Decrypt:
         if(!model->setWalletEncrypted(false, oldpass))
         {

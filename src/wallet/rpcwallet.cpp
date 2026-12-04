@@ -176,20 +176,19 @@ static UniValue recoverpqkeys(const JSONRPCRequest& request)
     CWallet* const wallet = GetWalletForJSONRPCRequest(request);
     if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
     if (request.fHelp || request.params.size() != 1)
-        throw std::runtime_error("recoverpqkeys count\nExperimental regtest only. Restore deterministic prefix [0,count) from an encrypted wallet backup. Include unused receive/change keys. Advance at most 1024 per call (maximum 10000). Then run rescanblockchain 0 before spending or issuing addresses. Old random keys require their original backup.");
+        throw std::runtime_error("recoverpqkeys count\nExperimental regtest only. Optional advanced operation: reserve unused deterministic indices through count (maximum 10000). Ordinary recovery is automatic on unlock. Old random keys require their original backup.");
     LOCK2(cs_main, wallet->cs_wallet);
     EnsurePQWalletActive(wallet, true);
     const int64_t count = request.params[0].get_int64();
     const uint32_t before = wallet->GetPQNextIndex();
-    if (count < 1 || count > CWallet::PQ_MAX_KEYS ||
-        (count > before && count - before > CWallet::PQ_RECOVERY_BATCH))
+    if (count < 1 || count > CWallet::PQ_MAX_KEYS)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid PQ recovery prefix or batch size");
     if (!wallet->RecoverPQKeys(static_cast<uint32_t>(count)))
         throw JSONRPCError(RPC_WALLET_ERROR, "PQ recovery failed; completed keys remain persisted, retry the same prefix");
     UniValue out(UniValue::VOBJ);
     out.pushKV("next_index", static_cast<int64_t>(wallet->GetPQNextIndex()));
     out.pushKV("restored", static_cast<int64_t>(wallet->GetPQNextIndex() - before));
-    out.pushKV("rescan_required", true);
+    out.pushKV("rescan_required", false);
     return out;
 }
 
@@ -254,7 +253,7 @@ UniValue getnewaddress(const JSONRPCRequest& request)
             "\nArguments:\n"
             "1. \"account\"        (string, optional) DEPRECATED. The account name for the address to be linked to. If not provided, the default account \"\" is used. It can also be set to the empty string \"\" to represent the default account. The account does not need to exist, it will be created if there is no account by the given name.\n"
             "2. \"address_type\"   (string, optional) The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\". Default is set by -addresstype.\n"
-            "   Experimental mldsa65 is available only in encrypted unlocked active opt-in regtest wallets; keep encrypted wallet backups and the PQ next index; after restoring an older backup use recoverpqkeys and rescanblockchain before issuing addresses or spending.\n"
+            "   Experimental mldsa65 is available only in encrypted unlocked active opt-in regtest wallets; keep encrypted wallet backups; deterministic recovery runs automatically on unlock.\n"
             "\nResult:\n"
             "\"address\"    (string) The new garlicoin address\n"
             "\nExamples:\n"
@@ -2498,6 +2497,10 @@ UniValue walletpassphrase(const JSONRPCRequest& request)
             "walletpassphrase <passphrase> <timeout>\n"
             "Stores the wallet decryption key in memory for <timeout> seconds.");
 
+    if (!pwallet->RecoverPQAutomatically()) {
+        pwallet->Lock();
+        throw JSONRPCError(RPC_WALLET_ERROR, "Automatic PQ recovery failed; complete block history and a working crypto backend are required");
+    }
     pwallet->TopUpKeyPool();
 
     pwallet->nRelockTime = GetTime() + nSleepTime;

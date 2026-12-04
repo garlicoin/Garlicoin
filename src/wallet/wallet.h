@@ -100,6 +100,7 @@ enum WalletFeature
     // Experimental wallet format; old 0.18.6 releases must refuse to open it.
     FEATURE_PQ_EXPERIMENT = 180700,
     FEATURE_PQ_DETERMINISTIC = 180701,
+    FEATURE_PQ_AUTORECOVERY = 180702,
 
     FEATURE_LATEST = FEATURE_COMPRPUBKEY // HD is optional, use FEATURE_COMPRPUBKEY as latest version
 };
@@ -744,6 +745,11 @@ private:
 
     std::map<uint256, std::vector<unsigned char>> mapPQKeys;
     uint32_t nPQNextIndex{0};
+    // Public commitments only; private children are derived on demand.
+    std::vector<uint256> vPQPool;
+    std::map<uint256, uint32_t> mapPQPool;
+    bool fPQPoolVerified{false};
+    bool DerivePQKey(uint32_t index, uint256& id, mldsa65::Key& key) const;
     std::unique_ptr<CWalletDBWrapper> dbw;
 
     /**
@@ -921,6 +927,8 @@ public:
     static constexpr uint32_t PQ_MAX_KEYS = 10000;
     static constexpr uint32_t PQ_RECOVERY_BATCH = 1024;
     bool LoadPQNextIndex(uint32_t next);
+    bool LoadPQPool(const std::vector<uint256>& pool);
+    bool RecoverPQAutomatically();
     bool ValidPQIndex() const;
     uint32_t GetPQNextIndex() const;
     bool RecoverPQKeys(uint32_t count);
