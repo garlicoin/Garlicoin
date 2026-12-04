@@ -354,46 +354,6 @@ class MLDSA65Regtest(BitcoinTestFramework):
         # without reconsiderblock, reindex or changing the activation.
         accept(peer, pre)
 
-        def budget_spend(count):
-            tx = create_transaction(funding, 2, b"", count * COIN // 100, CScript([OP_TRUE]))
-            for index in range(3, count + 2):
-                vin = copy.deepcopy(tx.vin[0])
-                vin.prevout.n = index
-                tx.vin.append(vin)
-            tx.wit.vtxinwit = [CTxInWitness() for _ in tx.vin]
-            for i, wit in enumerate(tx.wit.vtxinwit):
-                sig = fixture("--regtest-sign", digest(tx, i, script, 2 * COIN // 100).hex())
-                wit.scriptWitness.stack = [sig, pub]
-            tx.rehash()
-            return tx
-
-        # Exact mempool boundary, real valid signatures on both cases.
-        # Isolated peer remains at height 104; the next block enforces PQ.
-        tx16 = budget_spend(16)
-        tx17 = budget_spend(17)
-        assert_raises_rpc_error(-26, "bad-txns-too-many-sigops", peer.sendrawtransaction,
-                                tx17.serialize_with_witness().hex(), True)
-        started = time.monotonic()
-        assert_equal(peer.sendrawtransaction(tx16.serialize_with_witness().hex(), True), tx16.hash)
-        self.log.info("PQ budget: 16-input mempool admission %.3f ms", (time.monotonic() - started) * 1000)
-
-        # 81 inputs exceed the block sigop limit even though their weight fits.
-        # Submit valid signatures, so failure must be the resource limit.
-        excessive = block(pre.hash, HEIGHT, [budget_spend(81)], 31)
-        before = peer.getbestblockhash()
-        assert_equal(peer.submitblock(excessive.serialize(with_witness=True).hex()), "bad-blk-sigops")
-        assert_equal(peer.getbestblockhash(), before)
-        # One 80-input transaction is block-valid but not standard/mempool
-        # eligible; it also conflicts with and removes the 16-input tx.
-        saturated = block(pre.hash, HEIGHT, [budget_spend(80)], 32)
-        started = time.monotonic()
-        accept(peer, saturated)
-        self.log.info("PQ budget: 80-input block submission %.3f ms", (time.monotonic() - started) * 1000)
-        peer.invalidateblock(saturated.hash)
-        assert_equal(peer.getbestblockhash(), pre.hash)
-        assert_equal(peer.getrawmempool(), [])
-        self.log.info("PQ exact 16/17 mempool and 80/81 block signature budget boundaries passed")
-
         def inject_failure(threads, action, block_submission=False):
             fault_args = ["-regtestmldsaheight=105", "-assumevalid=0", "-par=%d" % threads,
                           "-regtestmldsafailverify=1"]
@@ -468,6 +428,48 @@ class MLDSA65Regtest(BitcoinTestFramework):
         self.restart_node(2)
         assert_equal(peer.getbestblockhash(), valid.hash)
         self.log.info("PQ activation binding survives matching restart, reindex-chainstate, reindex and prune mode; mismatch and missing metadata rejected")
+        def budget_spend(count):
+            tx = create_transaction(funding, 2, b"", count * COIN // 100, CScript([OP_TRUE]))
+            for index in range(3, count + 2):
+                vin = copy.deepcopy(tx.vin[0])
+                vin.prevout.n = index
+                tx.vin.append(vin)
+            tx.wit.vtxinwit = [CTxInWitness() for _ in tx.vin]
+            for i, wit in enumerate(tx.wit.vtxinwit):
+                sig = fixture("--regtest-sign", digest(tx, i, script, 2 * COIN // 100).hex())
+                wit.scriptWitness.stack = [sig, pub]
+            tx.rehash()
+            return tx
+
+        # Exact mempool boundary, real valid signatures on both cases.
+        # Run after reindex, on top of the unique verified activation block.
+        # A manually invalidated but consensus-valid competing block can
+        # become eligible again when the block index is rebuilt.
+        tx16 = budget_spend(16)
+        tx17 = budget_spend(17)
+        assert_raises_rpc_error(-26, "bad-txns-too-many-sigops", peer.sendrawtransaction,
+                                tx17.serialize_with_witness().hex(), True)
+        started = time.monotonic()
+        assert_equal(peer.sendrawtransaction(tx16.serialize_with_witness().hex(), True), tx16.hash)
+        self.log.info("PQ budget: 16-input mempool admission %.3f ms", (time.monotonic() - started) * 1000)
+
+        # 81 inputs exceed the block sigop limit even though their weight fits.
+        # Submit valid signatures, so failure must be the resource limit.
+        excessive = block(valid.hash, HEIGHT + 1, [budget_spend(81)], 31)
+        before = peer.getbestblockhash()
+        assert_equal(peer.submitblock(excessive.serialize(with_witness=True).hex()), "bad-blk-sigops")
+        assert_equal(peer.getbestblockhash(), before)
+        # One 80-input transaction is block-valid but not standard/mempool
+        # eligible; it also conflicts with and removes the 16-input tx.
+        saturated = block(valid.hash, HEIGHT + 1, [budget_spend(80)], 32)
+        started = time.monotonic()
+        accept(peer, saturated)
+        self.log.info("PQ budget: 80-input block submission %.3f ms", (time.monotonic() - started) * 1000)
+        peer.invalidateblock(saturated.hash)
+        assert_equal(peer.getbestblockhash(), valid.hash)
+        assert_equal(peer.getrawmempool(), [])
+        self.log.info("PQ exact 16/17 mempool and 80/81 block signature budget boundaries passed")
+
         peer.invalidateblock(pre.hash)
         assert_equal(peer.getbestblockhash(), before_boundary)
         self.log.info("ML-DSA-65 synchronous mempool and parallel block local failure, safe shutdown and same-block recovery passed")
