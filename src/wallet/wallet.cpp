@@ -773,11 +773,19 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
 
 bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase, const SecureString& strNewWalletPassphrase)
 {
-    bool fWasLocked = IsLocked();
-
     {
         LOCK(cs_wallet);
+        const bool fWasLocked = IsLocked();
         Lock();
+
+        // On any failure after temporarily unlocking the keystore, leave
+        // it locked and wipe the installed master (also on exceptions).
+        struct RelockGuard {
+            CWallet& wallet;
+            bool keepUnlocked{false};
+            explicit RelockGuard(CWallet& w) : wallet(w) {}
+            ~RelockGuard() { if (!keepUnlocked) wallet.Lock(); }
+        } relock(*this);
 
         CCrypter crypter;
         CKeyingMaterial _vMasterKey;
@@ -789,26 +797,30 @@ bool CWallet::ChangeWalletPassphrase(const SecureString& strOldWalletPassphrase,
                 return false;
             if (CCryptoKeyStore::Unlock(_vMasterKey))
             {
+                CMasterKey updated = pMasterKey.second;
                 int64_t nStartTime = GetTimeMillis();
-                crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod);
-                pMasterKey.second.nDeriveIterations = static_cast<unsigned int>(pMasterKey.second.nDeriveIterations * (100 / ((double)(GetTimeMillis() - nStartTime))));
+                if (!crypter.SetKeyFromPassphrase(strNewWalletPassphrase, updated.vchSalt, updated.nDeriveIterations, updated.nDerivationMethod))
+                    return false;
+                updated.nDeriveIterations = static_cast<unsigned int>(updated.nDeriveIterations * (100 / ((double)std::max<int64_t>(1, GetTimeMillis() - nStartTime))));
 
                 nStartTime = GetTimeMillis();
-                crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod);
-                pMasterKey.second.nDeriveIterations = (pMasterKey.second.nDeriveIterations + static_cast<unsigned int>(pMasterKey.second.nDeriveIterations * 100 / ((double)(GetTimeMillis() - nStartTime)))) / 2;
-
-                if (pMasterKey.second.nDeriveIterations < 25000)
-                    pMasterKey.second.nDeriveIterations = 25000;
-
-                LogPrintf("Wallet passphrase changed to an nDeriveIterations of %i\n", pMasterKey.second.nDeriveIterations);
-
-                if (!crypter.SetKeyFromPassphrase(strNewWalletPassphrase, pMasterKey.second.vchSalt, pMasterKey.second.nDeriveIterations, pMasterKey.second.nDerivationMethod))
+                if (!crypter.SetKeyFromPassphrase(strNewWalletPassphrase, updated.vchSalt, updated.nDeriveIterations, updated.nDerivationMethod))
                     return false;
-                if (!crypter.Encrypt(_vMasterKey, pMasterKey.second.vchCryptedKey))
+                updated.nDeriveIterations = (updated.nDeriveIterations + static_cast<unsigned int>(updated.nDeriveIterations * 100 / ((double)std::max<int64_t>(1, GetTimeMillis() - nStartTime)))) / 2;
+
+                if (updated.nDeriveIterations < 25000)
+                    updated.nDeriveIterations = 25000;
+
+                LogPrintf("Wallet passphrase changed to an nDeriveIterations of %i\n", updated.nDeriveIterations);
+
+                if (!crypter.SetKeyFromPassphrase(strNewWalletPassphrase, updated.vchSalt, updated.nDeriveIterations, updated.nDerivationMethod))
                     return false;
-                CWalletDB(*dbw).WriteMasterKey(pMasterKey.first, pMasterKey.second);
-                if (fWasLocked)
-                    Lock();
+                if (!crypter.Encrypt(_vMasterKey, updated.vchCryptedKey))
+                    return false;
+                if (!CWalletDB(*dbw).WriteMasterKey(pMasterKey.first, updated))
+                    return false;
+                pMasterKey.second = std::move(updated);
+                relock.keepUnlocked = !fWasLocked;
                 return true;
             }
         }
@@ -1048,17 +1060,18 @@ bool CWallet::EncryptWallet(const SecureString& strWalletPassphrase)
         pwalletdbEncryption = nullptr;
 
         Lock();
-        Unlock(strWalletPassphrase);
-
-        // if we are using HD, replace the HD master key (seed) with a new one
-        if (IsHDEnabled()) {
-            if (!SetHDMasterKey(GenerateNewHDMasterKey())) {
-                return false;
-            }
+        if (!Unlock(strWalletPassphrase)) return false;
+        // Relock even if regeneration or keypool creation fails.
+        {
+            struct EncryptionRelockGuard {
+                CWallet& wallet;
+                explicit EncryptionRelockGuard(CWallet& w) : wallet(w) {}
+                ~EncryptionRelockGuard() { wallet.Lock(); }
+            } relock(*this);
+            // if we are using HD, replace the HD master key (seed) with a new one
+            if (IsHDEnabled() && !SetHDMasterKey(GenerateNewHDMasterKey())) return false;
+            NewKeyPool();
         }
-
-        NewKeyPool();
-        Lock();
 
         // Need to completely rewrite the wallet file; if we don't, bdb might keep
         // bits of the unencrypted private key in slack space in the database file.

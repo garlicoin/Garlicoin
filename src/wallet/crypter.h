@@ -70,6 +70,7 @@ typedef std::vector<unsigned char, secure_allocator<unsigned char> > CKeyingMate
 namespace wallet_crypto
 {
     class TestCrypter;
+    class TestCryptoKeyStore;
 }
 
 /** Encryption/decryption context with key information */
@@ -114,6 +115,7 @@ public:
  */
 class CCryptoKeyStore : public CBasicKeyStore
 {
+    friend class wallet_crypto::TestCryptoKeyStore;
 private:
 
     CKeyingMaterial vMasterKey;
@@ -143,6 +145,12 @@ protected:
 public:
     CCryptoKeyStore() : fUseCrypto(false), fDecryptionThoroughlyChecked(false)
     {
+    }
+
+    ~CCryptoKeyStore() override
+    {
+        if (!vMasterKey.empty()) memory_cleanse(vMasterKey.data(), vMasterKey.size());
+        // secure_allocator also wipes the entire allocation on destruction.
     }
 
     bool IsCrypted() const { return fUseCrypto; }

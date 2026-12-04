@@ -9,6 +9,7 @@
 #include <random.h>
 #include <openssl/evp.h>
 #include <memory>
+#include <limits>
 #include <crypto/sha512.h>
 #include <script/script.h>
 #include <script/standard.h>
@@ -16,6 +17,28 @@
 
 #include <string>
 #include <vector>
+
+namespace {
+// Wipe live elements explicitly and release the entire backing allocation
+// through secure_allocator (including any unused capacity).
+void ClearKeyingMaterial(CKeyingMaterial& value)
+{
+    if (!value.empty()) memory_cleanse(value.data(), value.size());
+    CKeyingMaterial().swap(value);
+}
+
+// CSHA512 is an ordinary value type. Wipe its key-dependent state and
+// buffered passphrase data after the legacy KDF, including early exits.
+struct ScopedPassphraseHash {
+    CSHA512 hash;
+    ~ScopedPassphraseHash() { memory_cleanse(&hash, sizeof(hash)); }
+};
+
+struct ScopedKDFBuffer {
+    unsigned char data[CSHA512::OUTPUT_SIZE];
+    ~ScopedKDFBuffer() { memory_cleanse(data, sizeof(data)); }
+};
+}
 
 int CCrypter::BytesToKeySHA512AES(const std::vector<unsigned char>& chSalt, const SecureString& strKeyData, int count, unsigned char *key,unsigned char *iv) const
 {
@@ -27,8 +50,10 @@ int CCrypter::BytesToKeySHA512AES(const std::vector<unsigned char>& chSalt, cons
     if(!count || !key || !iv)
         return 0;
 
-    unsigned char buf[CSHA512::OUTPUT_SIZE];
-    CSHA512 di;
+    ScopedKDFBuffer scratch{};
+    auto& buf = scratch.data;
+    ScopedPassphraseHash state;
+    CSHA512& di = state.hash;
 
     di.Write((const unsigned char*)strKeyData.c_str(), strKeyData.size());
     di.Write(chSalt.data(), chSalt.size());
@@ -39,13 +64,14 @@ int CCrypter::BytesToKeySHA512AES(const std::vector<unsigned char>& chSalt, cons
 
     memcpy(key, buf, WALLET_CRYPTO_KEY_SIZE);
     memcpy(iv, buf + WALLET_CRYPTO_KEY_SIZE, WALLET_CRYPTO_IV_SIZE);
-    memory_cleanse(buf, sizeof(buf));
     return WALLET_CRYPTO_KEY_SIZE;
 }
 
 bool CCrypter::SetKeyFromPassphrase(const SecureString& strKeyData, const std::vector<unsigned char>& chSalt, const unsigned int nRounds, const unsigned int nDerivationMethod)
 {
-    if (nRounds < 1 || chSalt.size() != WALLET_CRYPTO_SALT_SIZE)
+    CleanKey();
+    if (nRounds < 1 || nRounds > static_cast<unsigned int>(std::numeric_limits<int>::max()) ||
+        chSalt.size() != WALLET_CRYPTO_SALT_SIZE)
         return false;
 
     int i = 0;
@@ -54,8 +80,7 @@ bool CCrypter::SetKeyFromPassphrase(const SecureString& strKeyData, const std::v
 
     if (i != (int)WALLET_CRYPTO_KEY_SIZE)
     {
-        memory_cleanse(vchKey.data(), vchKey.size());
-        memory_cleanse(vchIV.data(), vchIV.size());
+        CleanKey();
         return false;
     }
 
@@ -65,6 +90,7 @@ bool CCrypter::SetKeyFromPassphrase(const SecureString& strKeyData, const std::v
 
 bool CCrypter::SetKey(const CKeyingMaterial& chNewKey, const std::vector<unsigned char>& chNewIV)
 {
+    CleanKey();
     if (chNewKey.size() != WALLET_CRYPTO_KEY_SIZE || chNewIV.size() != WALLET_CRYPTO_IV_SIZE)
         return false;
 
@@ -77,7 +103,9 @@ bool CCrypter::SetKey(const CKeyingMaterial& chNewKey, const std::vector<unsigne
 
 bool CCrypter::Encrypt(const CKeyingMaterial& vchPlaintext, std::vector<unsigned char> &vchCiphertext) const
 {
-    if (!fKeySet)
+    vchCiphertext.clear();
+    if (!fKeySet || vchPlaintext.empty() ||
+        vchPlaintext.size() > static_cast<size_t>(std::numeric_limits<int>::max() - AES_BLOCKSIZE))
         return false;
 
     // max ciphertext len for a n bytes of plaintext is
@@ -86,8 +114,10 @@ bool CCrypter::Encrypt(const CKeyingMaterial& vchPlaintext, std::vector<unsigned
 
     AES256CBCEncrypt enc(vchKey.data(), vchIV.data(), true);
     size_t nLen = enc.Encrypt(&vchPlaintext[0], vchPlaintext.size(), vchCiphertext.data());
-    if(nLen < vchPlaintext.size())
+    if(nLen < vchPlaintext.size()) {
+        vchCiphertext.clear();
         return false;
+    }
     vchCiphertext.resize(nLen);
 
     return true;
@@ -95,19 +125,22 @@ bool CCrypter::Encrypt(const CKeyingMaterial& vchPlaintext, std::vector<unsigned
 
 bool CCrypter::Decrypt(const std::vector<unsigned char>& vchCiphertext, CKeyingMaterial& vchPlaintext) const
 {
-    if (!fKeySet)
+    ClearKeyingMaterial(vchPlaintext);
+    if (!fKeySet || vchCiphertext.empty() ||
+        vchCiphertext.size() > static_cast<size_t>(std::numeric_limits<int>::max()))
         return false;
 
-    // plaintext will always be equal to or lesser than length of ciphertext
-    int nLen = vchCiphertext.size();
-
-    vchPlaintext.resize(nLen);
-
+    // Keep unauthenticated/invalid-padding plaintext in a secure temporary.
+    // On any failure the caller gets an empty output, not stale secrets.
+    CKeyingMaterial plain(vchCiphertext.size());
     AES256CBCDecrypt dec(vchKey.data(), vchIV.data(), true);
-    nLen = dec.Decrypt(vchCiphertext.data(), vchCiphertext.size(), &vchPlaintext[0]);
-    if(nLen == 0)
-        return false;
-    vchPlaintext.resize(nLen);
+    const int nLen = dec.Decrypt(vchCiphertext.data(), vchCiphertext.size(), plain.data());
+    if (nLen <= 0 || static_cast<size_t>(nLen) > plain.size()) return false;
+    // resize() alone does not wipe the removed tail.
+    if (static_cast<size_t>(nLen) < plain.size())
+        memory_cleanse(plain.data() + nLen, plain.size() - nLen);
+    plain.resize(nLen);
+    vchPlaintext.swap(plain);
     return true;
 }
 
@@ -172,7 +205,7 @@ bool CCryptoKeyStore::Lock()
 
     {
         LOCK(cs_KeyStore);
-        vMasterKey.clear();
+        ClearKeyingMaterial(vMasterKey);
     }
 
     NotifyStatusChanged(this);
@@ -210,7 +243,9 @@ bool CCryptoKeyStore::Unlock(const CKeyingMaterial& vMasterKeyIn)
         }
         if (keyFail || !keyPass)
             return false;
-        vMasterKey = vMasterKeyIn;
+        CKeyingMaterial replacement(vMasterKeyIn);
+        ClearKeyingMaterial(vMasterKey);
+        vMasterKey.swap(replacement);
         fDecryptionThoroughlyChecked = true;
     }
     NotifyStatusChanged(this);
@@ -350,8 +385,7 @@ using CipherContext = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_f
 bool CCryptoKeyStore::DerivePQSeed(uint32_t index, CKeyingMaterial& seed) const
 {
     LOCK(cs_KeyStore);
-    CKeyingMaterial empty;
-    seed.swap(empty);
+    ClearKeyingMaterial(seed);
     if (!IsCrypted() || vMasterKey.size() != 32) return false;
     static const unsigned char domain[] = "Garlicoin/wallet/ML-DSA-65/derive/regtest/v1";
     const unsigned char child[4] = {
@@ -410,8 +444,7 @@ bool CCryptoKeyStore::UnwrapPQSeed(const uint256& id, const std::vector<unsigned
                                     CKeyingMaterial& seed) const
 {
     LOCK(cs_KeyStore);
-    CKeyingMaterial empty;
-    seed.swap(empty);
+    ClearKeyingMaterial(seed);
     if (!IsCrypted() || vMasterKey.size() != 32 || record.size() != PQ_NONCE+PQ_SEED+PQ_TAG) return false;
     const auto key = PQWrappingKey(vMasterKey);
     CKeyingMaterial plain(PQ_SEED + 16);
@@ -427,6 +460,7 @@ bool CCryptoKeyStore::UnwrapPQSeed(const uint256& id, const std::vector<unsigned
         EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, PQ_TAG, tag.data()) != 1 ||
         EVP_DecryptFinal_ex(ctx.get(), plain.data()+len, &tail) != 1 || tail != 0)
         return false;
+    memory_cleanse(plain.data() + PQ_SEED, plain.size() - PQ_SEED);
     plain.resize(PQ_SEED);
     seed.swap(plain);
     return true;

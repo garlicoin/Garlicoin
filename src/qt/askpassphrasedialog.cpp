@@ -14,6 +14,7 @@
 
 #include <support/allocators/secure.h>
 
+#include <QByteArray>
 #include <QKeyEvent>
 #include <QMessageBox>
 #include <QPushButton>
@@ -95,11 +96,20 @@ void AskPassphraseDialog::accept()
     oldpass.reserve(MAX_PASSPHRASE_SIZE);
     newpass1.reserve(MAX_PASSPHRASE_SIZE);
     newpass2.reserve(MAX_PASSPHRASE_SIZE);
-    // TODO: get rid of this .c_str() by implementing SecureString::operator=(std::string)
-    // Alternately, find a way to make this input mlock()'d to begin with.
-    oldpass.assign(ui->passEdit1->text().toStdString().c_str());
-    newpass1.assign(ui->passEdit2->text().toStdString().c_str());
-    newpass2.assign(ui->passEdit3->text().toStdString().c_str());
+    // Qt's own text buffers cannot be guaranteed to be locked or wiped.
+    // Avoid an additional std::string copy and wipe the UTF-8 conversion
+    // we control on every exit (including allocation exceptions).
+    const auto copyPassphrase = [](QLineEdit* edit, SecureString& destination) {
+        struct ScopedUtf8 {
+            QByteArray bytes;
+            explicit ScopedUtf8(const QString& text) : bytes(text.toUtf8()) {}
+            ~ScopedUtf8() { if (!bytes.isEmpty()) memory_cleanse(bytes.data(), bytes.size()); }
+        } utf8(edit->text());
+        destination.assign(utf8.bytes.constData());
+    };
+    copyPassphrase(ui->passEdit1, oldpass);
+    copyPassphrase(ui->passEdit2, newpass1);
+    copyPassphrase(ui->passEdit3, newpass2);
 
     secureClearPassFields();
 

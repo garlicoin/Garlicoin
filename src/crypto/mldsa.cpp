@@ -24,18 +24,25 @@ using MdCtx = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
 
 Key EmptyKey() { return Key(nullptr, EVP_PKEY_free); }
 
+struct ScopedSeedCopy {
+    Seed value;
+    explicit ScopedSeedCopy(const Seed& seed) : value(seed) {}
+    ~ScopedSeedCopy() { OPENSSL_cleanse(value.data(), value.size()); }
+    ScopedSeedCopy(const ScopedSeedCopy&) = delete;
+    ScopedSeedCopy& operator=(const ScopedSeedCopy&) = delete;
+};
+
 Key GenerateInternal(const Seed* seed)
 {
     PkeyCtx ctx(EVP_PKEY_CTX_new_from_name(nullptr, ALGORITHM, PROPERTIES), EVP_PKEY_CTX_free);
     if (!ctx || EVP_PKEY_keygen_init(ctx.get()) != 1) return EmptyKey();
     if (seed) {
-        Seed copy = *seed;
+        ScopedSeedCopy copy(*seed);
         OSSL_PARAM params[] = {
-            OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, copy.data(), copy.size()),
+            OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_ML_DSA_SEED, copy.value.data(), copy.value.size()),
             OSSL_PARAM_construct_end()
         };
         const int ok = EVP_PKEY_CTX_set_params(ctx.get(), params);
-        OPENSSL_cleanse(copy.data(), copy.size());
         if (ok != 1) return EmptyKey();
     }
     EVP_PKEY* raw = nullptr;

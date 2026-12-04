@@ -509,3 +509,44 @@ mismatch with both reindex modes and prune settings, missing independent
 record, unbound old block data and successful restart/reindex/prune-mode
 startup under unchanged rules. Actual deletion of historical pruned
 block files and crash/power-loss tests remain separate validation gates.
+
+
+## PQ-04 — wallet secret lifetime and cleanup
+
+Explicitly wipe the live wallet encryption master before releasing its
+entire secure-allocator allocation on lock, replacement and teardown.
+CBC decryption uses a secure temporary and never leaves old or
+failed-decryption plaintext in the caller's output; removed padding
+and unused PQ GCM plaintext tail are wiped before resize. Failed key
+or passphrase setup invalidates the previous crypter context. KDF
+scratch and SHA512 state, HMAC-SHA256/SHA512 key pads, intermediate
+digests and hash states, AES key schedules and CBC scratch, and the
+ML-DSA wrapper seed copy are explicitly cleansed. Existing PQ wallet
+ScopedPQSeed and EVP key/context RAII remain in use. No derivation,
+encryption, signature, wallet format or consensus change.
+
+Passphrase change now relocks on failed temporary unlock paths,
+checks the new KDF setup and database write, and stages the master
+record before replacing the in-memory encrypted copy. Wallet encryption
+relocks on error during HD/keypool regeneration. Qt wipes the owned
+UTF-8 conversion buffer instead of creating a temporary std::string.
+The original Qt text buffers and RPC/JSON parser request memory are
+not guaranteed to be securely allocated or scrubbed.
+
+Reviewed pinned OpenSSL 3.5.9 ml_dsa_key.c (key reset wipes private
+polynomials, K, encoded secret and seed), ml_dsa_sign.c (clear_free
+signing scratch, cleanse rho_prime), ml_dsa_kmgmt.c (generation
+context entropy cleanup), ml_dsa_sig.c (signing randomness cleanup).
+This is a source review of selected paths, not proof of complete
+provider memory erasure. Compiler spills, stack/register copies,
+provider internals and OS swapping/core dumps remain outside the
+guarantee; encrypted wallet is not protection against arbitrary
+process-memory access. No global OpenSSL secure-heap policy change.
+
+Added wallet_crypto/secret_memory_cleanup to the integrated CI:
+repeat unlock/lock, verify released master capacity, locked seed
+derivation and wrong master rejection, invalid CBC padding/length,
+stale output clearing and failed KDF/key initialization. Tests do not
+read freed memory. Existing KATs and regtest passphrase-change/recovery
+remain regression gates; deeper allocator instrumentation, optimized
+binary analysis and crash/fault tests are still required.

@@ -7,6 +7,7 @@
 #include <wallet/crypter.h>
 
 #include <vector>
+#include <algorithm>
 
 #include <boost/test/unit_test.hpp>
 
@@ -15,6 +16,13 @@ BOOST_FIXTURE_TEST_SUITE(wallet_crypto, BasicTestingSetup)
 class TestCrypter
 {
 public:
+static void CheckCleared(const CCrypter& crypt)
+{
+    BOOST_CHECK(!crypt.fKeySet);
+    BOOST_CHECK(std::all_of(crypt.vchKey.begin(), crypt.vchKey.end(), [](unsigned char c) { return c == 0; }));
+    BOOST_CHECK(std::all_of(crypt.vchIV.begin(), crypt.vchIV.end(), [](unsigned char c) { return c == 0; }));
+}
+
 static void TestPassphraseSingle(const std::vector<unsigned char>& vchSalt, const SecureString& passphrase, uint32_t rounds,
                  const std::vector<unsigned char>& correctKey = std::vector<unsigned char>(),
                  const std::vector<unsigned char>& correctIV=std::vector<unsigned char>())
@@ -120,6 +128,75 @@ BOOST_AUTO_TEST_CASE(decrypt) {
     {
         uint256 hash(GetRandHash());
         TestCrypter::TestDecrypt(crypt, std::vector<unsigned char>(hash.begin(), hash.end()));
+    }
+}
+
+// Verify only live objects; never read freed memory in a unit test.
+class TestCryptoKeyStore : public CCryptoKeyStore
+{
+public:
+    using CCryptoKeyStore::EncryptKeys;
+    using CCryptoKeyStore::Unlock;
+    using CCryptoKeyStore::DerivePQSeed;
+    static void CheckReleased(const TestCryptoKeyStore& store)
+    {
+        BOOST_CHECK(store.vMasterKey.empty());
+        BOOST_CHECK_EQUAL(store.vMasterKey.capacity(), 0);
+    }
+};
+
+BOOST_AUTO_TEST_CASE(secret_memory_cleanup)
+{
+    CCrypter crypt;
+    CKeyingMaterial master(32, 0x31), plaintext(32, 0x42), decoded(64, 0x55);
+    std::vector<unsigned char> iv(16, 0x23), ciphertext;
+    BOOST_REQUIRE(crypt.SetKey(master, iv));
+    BOOST_REQUIRE(crypt.Encrypt(plaintext, ciphertext));
+    BOOST_REQUIRE(crypt.Decrypt(ciphertext, decoded));
+    BOOST_CHECK(decoded == plaintext);
+    // Invalid block length, and valid-length ciphertext with deliberately
+    // corrupted padding. The CBC previous block controls the final pad byte.
+    auto bad = ciphertext;
+    bad[bad.size() - 17] ^= 0x10;
+    BOOST_CHECK(!crypt.Decrypt(bad, decoded));
+    BOOST_CHECK(decoded.empty());
+    BOOST_CHECK_EQUAL(decoded.capacity(), 0);
+    decoded.assign(32, 0x55);
+    bad.pop_back();
+    BOOST_CHECK(!crypt.Decrypt(bad, decoded));
+    BOOST_CHECK(decoded.empty());
+    BOOST_CHECK_EQUAL(decoded.capacity(), 0);
+
+    BOOST_CHECK(!crypt.SetKey(CKeyingMaterial(31, 1), iv));
+    TestCrypter::CheckCleared(crypt);
+    decoded.assign(32, 0x55);
+    BOOST_CHECK(!crypt.Decrypt(ciphertext, decoded));
+    BOOST_CHECK(decoded.empty());
+    BOOST_CHECK_EQUAL(decoded.capacity(), 0);
+
+    const std::vector<unsigned char> salt(8, 0x17);
+    BOOST_REQUIRE(crypt.SetKeyFromPassphrase("test", salt, 1, 0));
+    BOOST_CHECK(!crypt.SetKeyFromPassphrase("test", salt, 0, 0));
+    TestCrypter::CheckCleared(crypt);
+    BOOST_REQUIRE(crypt.SetKeyFromPassphrase("test", salt, 1, 0));
+    BOOST_CHECK(!crypt.SetKeyFromPassphrase("test", salt, 1, 99));
+    TestCrypter::CheckCleared(crypt);
+
+    TestCryptoKeyStore store;
+    CKey legacy;
+    legacy.MakeNewKey(true);
+    BOOST_REQUIRE(store.AddKeyPubKey(legacy, legacy.GetPubKey()));
+    BOOST_REQUIRE(store.EncryptKeys(master));
+    for (int i = 0; i < 3; ++i) {
+        BOOST_REQUIRE(store.Unlock(master));
+        BOOST_REQUIRE(store.DerivePQSeed(0, decoded));
+        BOOST_REQUIRE(store.Lock());
+        TestCryptoKeyStore::CheckReleased(store);
+        BOOST_CHECK(!store.DerivePQSeed(0, decoded));
+        BOOST_CHECK(decoded.empty());
+        BOOST_CHECK_EQUAL(decoded.capacity(), 0);
+        BOOST_CHECK(!store.Unlock(CKeyingMaterial(32, 0x99)));
+        TestCryptoKeyStore::CheckReleased(store);
     }
 }
 
