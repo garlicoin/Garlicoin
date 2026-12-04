@@ -159,7 +159,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Run isolated regtest block activation tests
+      - name: Run isolated regtest block activation and mempool tests
         if: matrix.label == 'linux-x86_64'
         env:
           GARLICOIN_SCRYPT: '1'

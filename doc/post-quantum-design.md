@@ -180,3 +180,35 @@ in the past to reduce test mining work; height 46 has an explicit nBits
 fixture. No change to production PoW or PQ consensus. The fixed-width
 intermediate overflow in the existing DGW implementation is a separate
 research concern, not altered here. Revalidate the functional test.
+
+## Fifth increment — experimental activation-aware mempool and mining
+
+The preceding block-only milestone passed in run 47319119977 attempt 2.
+On explicitly opted-in regtest, native v1/32 funding and spending are
+rejected by relay policy until the next candidate block is subject to
+the new rule (tip >= activation height - 1 and SegWit active).
+Once eligible, mempool script verification enforces ML-DSA-65, and the
+same 1000 sigop cost units per PQ input are included in fee/size and
+package/mining accounting before expensive verification. Existing
+MAX_STANDARD_TX_SIGOPS_COST (16000) bounds a single admitted transaction
+to at most 16 PQ inputs before other sigops; existing 80000 block limit
+bounds the block. Experimental nodes cannot override these checks using
+promiscuousmempoolflags. This is a conservative provisional resource
+policy, not a benchmark-derived production limit.
+
+The existing full-script cache check is adjusted for the next-block PQ
+boundary. Reorg handling evicts premature native PQ funding/spending and
+all dependent mempool transactions if the next block is no longer active.
+No change to the block-level rules, activation setting, wallet/RPC
+address acceptance or mainnet/testnet. This research policy targets
+regtest's default nonstandard transaction allowance; production
+standardness/Dust/fee policy remains to be designed.
+
+The functional test adds a third node (same build and opt-in setting),
+keeps the unactivated comparator isolated, checks preactivation funding
+and spend policy, resurrection and descendant eviction across the
+activation boundary, rejection of invalid/missing signatures, actual P2P
+relay, getblocktemplate sigop cost and native generatetoaddress inclusion.
+Existing DGW and scrypt fixture fixes retained. Linux x86_64 integrated
+tests only; standalone five-platform checks remain. No independent audit,
+full cross-platform Core validation or production deployment yet.

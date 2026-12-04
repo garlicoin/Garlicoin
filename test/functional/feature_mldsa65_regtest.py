@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 The Garlicoin Core developers
 # Distributed under the MIT software license, see COPYING.
-"""Opt-in block-only research: never use the public fixture key for real funds."""
+"""Opt-in block and mempool research: never use the public fixture key for real funds."""
 import copy
 import hashlib
 import os
@@ -9,11 +9,12 @@ import struct
 import subprocess
 import time
 
+from test_framework.address import keyhash_to_p2pkh
 from test_framework.blocktools import create_block, create_coinbase, create_transaction, add_witness_commitment
 from test_framework.messages import COIN, CBlockHeader, CTxInWitness, hash256, ser_string, uint256_from_compact
 from test_framework.script import CScript, OP_1, OP_TRUE
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error, connect_nodes, sync_blocks, wait_until
 
 DOMAIN = b"Garlicoin/PQ/ML-DSA-65/regtest/v1"
 HEIGHT = 105
@@ -93,17 +94,18 @@ def solve_garlicoin(block):
 
 class MLDSA65Regtest(BitcoinTestFramework):
     def set_test_params(self):
-        self.num_nodes = 2
+        self.num_nodes = 3
         self.setup_clean_chain = True
         self.extra_args = [["-regtestmldsaheight=105", "-assumevalid=0", "-par=1"],
-                           ["-assumevalid=0", "-par=1"]]
+                           ["-assumevalid=0", "-par=1"],
+                           ["-regtestmldsaheight=105", "-assumevalid=0", "-par=1"]]
 
     def setup_network(self):
-        # Do not connect: node 1 is an unactivated comparator, not a peer.
+        # Initially isolate all nodes. Node 1 is an unactivated comparator.
         self.setup_nodes()
 
     def run_test(self):
-        activated, legacy = self.nodes
+        activated, legacy, peer = self.nodes
         pub = fixture("--regtest-pubkey")
         assert_equal(len(pub), 1952)
         script = CScript([OP_1, hashlib.sha256(pub).digest()])
@@ -146,6 +148,7 @@ class MLDSA65Regtest(BitcoinTestFramework):
             b = block(parent, height)
             accept(activated, b)
             accept(legacy, b)
+            accept(peer, b)
             if height == 1:
                 first = b.vtx[0]
             parent = b.hash
@@ -154,13 +157,18 @@ class MLDSA65Regtest(BitcoinTestFramework):
         funding = create_transaction(first, 0, b"", 24 * COIN, script)
         funding.vout.append(copy.deepcopy(funding.vout[0]))
         funding.rehash()
+        # Raw funding before activation is rejected by policy, not consensus.
+        assert_raises_rpc_error(-26, "pq-premature", activated.sendrawtransaction,
+                                funding.serialize_with_witness().hex(), True)
         b = block(parent, 102, [funding])
         accept(activated, b)
         accept(legacy, b)
+        accept(peer, b)
         parent = b.hash
         b = block(parent, 103)
         accept(activated, b)
         accept(legacy, b)
+        accept(peer, b)
         before_boundary = b.hash
 
         def spend(index, signed):
@@ -172,6 +180,11 @@ class MLDSA65Regtest(BitcoinTestFramework):
                 tx.wit.vtxinwit[0].scriptWitness.stack = [signature, pub]
             return tx
 
+        # At tip 103, candidate block 104 is still pre-activation.
+        premature = spend(1, True)
+        assert_raises_rpc_error(-26, "pq-premature", activated.sendrawtransaction,
+                                premature.serialize_with_witness().hex(), True)
+        assert_equal(activated.getrawmempool(), [])
         pre = block(before_boundary, HEIGHT - 1, [spend(0, False)])
         accept(activated, pre)
         accept(legacy, pre)
@@ -193,14 +206,55 @@ class MLDSA65Regtest(BitcoinTestFramework):
         accept(activated, valid)
         accept(legacy, valid)
 
+        # At tip 104 the signed transaction is eligible for the next block.
+        # Disconnecting block 105 must resurrect it, including correct cost.
+        valid_tx.rehash()
         activated.invalidateblock(valid.hash)
+        assert_equal(activated.getrawmempool(), [valid_tx.hash])
+        child = create_transaction(valid_tx, 0, b"", 22 * COIN, CScript([OP_TRUE]))
+        child.rehash()
+        assert_equal(activated.sendrawtransaction(child.serialize_with_witness().hex(), True), child.hash)
+        assert_equal(set(activated.getrawmempool()), {valid_tx.hash, child.hash})
         activated.invalidateblock(pre.hash)
         assert_equal(activated.getbestblockhash(), before_boundary)
+        assert_equal(activated.getrawmempool(), [])
+        assert_raises_rpc_error(-26, "pq-premature", activated.sendrawtransaction,
+                                valid_tx.serialize_with_witness().hex(), True)
+
         alt = block(before_boundary, HEIGHT - 1, [spend(1, False)], 5)
         accept(activated, alt)
+        accept(peer, alt)
         reject(activated, block(alt.hash, HEIGHT, [spend(0, False)], 6))
-        accept(activated, block(alt.hash, HEIGHT, [spend(0, True)], 7))
         self.log.info("ML-DSA-65 block activation, valid spend, invalid spends and activation-boundary rewind passed")
+
+        # Verify admission at the first enforcing block, invalid-signature
+        # rejection, P2P relay, actual template cost and normal block assembly.
+        candidate = spend(0, True)
+        candidate.rehash()
+        invalid = copy.deepcopy(candidate)
+        signature = invalid.wit.vtxinwit[0].scriptWitness.stack[0]
+        invalid.wit.vtxinwit[0].scriptWitness.stack[0] = bytes([signature[0] ^ 1]) + signature[1:]
+        assert_raises_rpc_error(-26, "script-verify-flag", activated.sendrawtransaction,
+                                invalid.serialize_with_witness().hex(), True)
+        assert_raises_rpc_error(-26, "script-verify-flag", activated.sendrawtransaction,
+                                spend(0, False).serialize_with_witness().hex(), True)
+        assert_equal(activated.getrawmempool(), [])
+        connect_nodes(activated, 2)
+        wait_until(lambda: any(p["version"] != 0 for p in activated.getpeerinfo()), timeout=30)
+        assert_equal(activated.sendrawtransaction(candidate.serialize_with_witness().hex(), True), candidate.hash)
+        wait_until(lambda: candidate.hash in peer.getrawmempool(), timeout=60)
+        template = activated.getblocktemplate({"rules": ["segwit"]})
+        entry = next(t for t in template["transactions"] if t["txid"] == candidate.hash)
+        assert_equal(entry["sigops"], 1000)
+        assert_equal(template["height"], HEIGHT)
+        # Native miner, not a hand-assembled block.
+        mined = activated.generatetoaddress(1, keyhash_to_p2pkh(bytes([1]) * 20), 1000000)
+        assert_equal(len(mined), 1)
+        assert candidate.hash in activated.getblock(mined[0])["tx"]
+        sync_blocks([activated, peer])
+        assert_equal(activated.getrawmempool(), [])
+        assert_equal(peer.getrawmempool(), [])
+        self.log.info("ML-DSA-65 mempool admission, reorg eviction, P2P relay, sigop accounting and native mining passed")
 
 if __name__ == "__main__":
     MLDSA65Regtest().main()
