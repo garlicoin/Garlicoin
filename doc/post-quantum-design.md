@@ -550,3 +550,39 @@ stale output clearing and failed KDF/key initialization. Tests do not
 read freed memory. Existing KATs and regtest passphrase-change/recovery
 remain regression gates; deeper allocator instrumentation, optimized
 binary analysis and crash/fault tests are still required.
+
+
+## PQ-05 — external consensus library contract
+
+The C API version is 2. Existing symbol names, argument layouts and
+error numbers 0–5 are unchanged; two new errors distinguish local
+verification/backend failure (6) and invalid buffer arguments (7).
+The API returns exactly 1 for a valid script and 0 otherwise, including
+unknown flags; previously unknown flags returned the nonzero enum value.
+WITNESS requires P2SH; MLDSA65 requires WITNESS and P2SH, and the
+amount-aware entry point. These invalid combinations are rejected
+before script execution, rather than reaching an interpreter assertion
+or silently omitting PQ validation.
+
+Explicit VERIFY_MLDSA65 (1U << 16) selects the experimental native
+v1/32 rule. Legacy VERIFY_ALL retains its API v1 numeric value and
+pre-PQ semantics; VERIFY_ALL_MLDSA65 adds the new flag. The library
+has no chain height, activation state or UTXO view. It is the caller's
+responsibility to supply correct prevout amount/script and appropriate
+flags, and to check API version before opting in. It does not validate
+entire transactions, block limits, activation, policy or chain state.
+Without the new flag the original future-witness semantics still
+apply (including accepting an unsigned v1 program). No mainnet
+activation or daemon consensus rule change.
+
+API returns ERR_OK for invalid signatures/scripts, INTERNAL_ERROR
+for SCRIPT_ERR_MLDSA65_INTERNAL or verification exceptions, and the
+existing API error codes for invalid serialization/index/amount/flags.
+Tests cover valid and mutated signatures/amount, legacy behavior,
+flag dependencies, missing amount, bad serialization/index, null
+buffers, null error pointer and real provider selection failure in
+the statically linked unit test. Linux integrated CI also requires
+an actual shared libbitcoinconsensus and loads its exported C ABI
+via ctypes using independently serialized/signed functional fixtures.
+Native external-library ABI testing on macOS/Windows/ARM and
+comparison with an actual previously released library remain open.

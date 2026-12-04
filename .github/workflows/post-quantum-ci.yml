@@ -160,12 +160,14 @@ jobs:
           set -euo pipefail
           ./autogen.sh
           CONFIG_SITE="$PWD/depends/$HOST/share/config.site" ./configure \
-            --enable-wallet --without-gui --without-miniupnpc --disable-zmq --enable-sse2
+            --enable-wallet --without-gui --without-miniupnpc --disable-zmq --enable-sse2 --with-libs --enable-shared
           make -j2
           make -j2 -C src test/test_garlicoin
           src/test/test_garlicoin --run_test=bech32_tests
           src/test/test_garlicoin --run_test=base58_tests
           src/test/test_garlicoin --run_test=script_tests/mldsa65_regtest_rules
+          src/test/test_garlicoin --run_test=script_tests/mldsa65_consensus_api
+          test -f src/.libs/libbitcoinconsensus.so
           src/test/test_garlicoin --run_test=wallet_crypto/pq_seed_authenticated_encryption
           src/test/test_garlicoin --run_test=wallet_crypto/secret_memory_cleanup
 
@@ -183,6 +185,7 @@ jobs:
           set -euo pipefail
           python -m pip install litecoin-scrypt==1.0.2
           export GRLC_PQ_FIXTURE_SIGNER="$PWD/pq-bin/mldsa-tests"
+          export GRLC_PQ_CONSENSUS_LIB="$PWD/src/.libs/libbitcoinconsensus.so"
           testdir="$RUNNER_TEMP/grlc-pq-regtest"
           if ! python test/functional/feature_mldsa65_regtest.py --srcdir="$PWD/src" --tmpdir="$testdir"; then
             if [ -d "$testdir" ]; then

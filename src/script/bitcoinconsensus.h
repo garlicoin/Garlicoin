@@ -33,7 +33,7 @@
 extern "C" {
 #endif
 
-#define BITCOINCONSENSUS_API_VER 1
+#define BITCOINCONSENSUS_API_VER 2
 
 typedef enum bitcoinconsensus_error_t
 {
@@ -43,6 +43,8 @@ typedef enum bitcoinconsensus_error_t
     bitcoinconsensus_ERR_TX_DESERIALIZE,
     bitcoinconsensus_ERR_AMOUNT_REQUIRED,
     bitcoinconsensus_ERR_INVALID_FLAGS,
+    bitcoinconsensus_ERR_INTERNAL_ERROR, // local backend failure, not an invalid signature
+    bitcoinconsensus_ERR_INVALID_ARGUMENT,
 } bitcoinconsensus_error;
 
 /** Script verification flags */
@@ -55,15 +57,28 @@ enum
     bitcoinconsensus_SCRIPT_FLAGS_VERIFY_CHECKLOCKTIMEVERIFY = (1U << 9), // enable CHECKLOCKTIMEVERIFY (BIP65)
     bitcoinconsensus_SCRIPT_FLAGS_VERIFY_CHECKSEQUENCEVERIFY = (1U << 10), // enable CHECKSEQUENCEVERIFY (BIP112)
     bitcoinconsensus_SCRIPT_FLAGS_VERIFY_WITNESS             = (1U << 11), // enable WITNESS (BIP141)
+    // Experimental Garlicoin native ML-DSA-65 v1/32 rule. Requires P2SH,
+    // WITNESS and the amount-aware entry point. Caller selects activation.
+    bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65             = (1U << 16),
+    // Keep the API v1 mask unchanged: it represents pre-PQ rules.
     bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL                 = bitcoinconsensus_SCRIPT_FLAGS_VERIFY_P2SH | bitcoinconsensus_SCRIPT_FLAGS_VERIFY_DERSIG |
                                                                bitcoinconsensus_SCRIPT_FLAGS_VERIFY_NULLDUMMY | bitcoinconsensus_SCRIPT_FLAGS_VERIFY_CHECKLOCKTIMEVERIFY |
-                                                               bitcoinconsensus_SCRIPT_FLAGS_VERIFY_CHECKSEQUENCEVERIFY | bitcoinconsensus_SCRIPT_FLAGS_VERIFY_WITNESS
+                                                               bitcoinconsensus_SCRIPT_FLAGS_VERIFY_CHECKSEQUENCEVERIFY | bitcoinconsensus_SCRIPT_FLAGS_VERIFY_WITNESS,
+    bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL_MLDSA65         = bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL |
+                                                               bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65
 };
 
 /// Returns 1 if the input nIn of the serialized transaction pointed to by
 /// txTo correctly spends the scriptPubKey pointed to by scriptPubKey under
 /// the additional constraints specified by flags.
-/// If not nullptr, err will contain an error/success code for the operation
+/// Returns exactly 0 on invalid script or API/backend error. If not nullptr,
+/// err distinguishes API/backend errors from invalid scripts (ERR_OK).
+/// This is input script verification only, not full transaction or block
+/// validation. The caller must supply the actual prevout script and amount
+/// and select flags from the chain's activation state. Legacy VERIFY_ALL
+/// intentionally does not enforce the experimental ML-DSA rule. The new
+/// flag is experimental and must not be used as a mainnet activation signal.
+/// WITNESS requires P2SH. MLDSA65 additionally requires WITNESS.
 EXPORT_SYMBOL int bitcoinconsensus_verify_script(const unsigned char *scriptPubKey, unsigned int scriptPubKeyLen,
                                                  const unsigned char *txTo        , unsigned int txToLen,
                                                  unsigned int nIn, unsigned int flags, bitcoinconsensus_error* err);

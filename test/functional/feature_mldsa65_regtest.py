@@ -3,6 +3,7 @@
 # Distributed under the MIT software license, see COPYING.
 """Opt-in block and mempool research: never use the public fixture key for real funds."""
 import copy
+import ctypes
 from decimal import Decimal
 import hashlib
 import http.client
@@ -42,6 +43,65 @@ def digest(tx, i, script, amount):
         + struct.pack("<II", tx.nLockTime, 1)
     )
     return hash256(ser_string(DOMAIN) + inner)
+
+def check_consensus_api(script, amount, signed_tx, unsigned_tx, bad_signature, bad_output):
+    # Test the actual exported shared library from a separate Python
+    # process, not merely the daemon's statically linked implementation.
+    path = os.environ.get("GRLC_PQ_CONSENSUS_LIB")
+    if not path:
+        return
+    lib = ctypes.CDLL(path)
+    uint = ctypes.c_uint
+    errptr = ctypes.POINTER(ctypes.c_int)
+    lib.bitcoinconsensus_version.argtypes = []
+    lib.bitcoinconsensus_version.restype = uint
+    assert_equal(lib.bitcoinconsensus_version(), 2)
+    lib.bitcoinconsensus_verify_script_with_amount.argtypes = [
+        ctypes.c_char_p, uint, ctypes.c_int64, ctypes.c_char_p, uint, uint, uint, errptr]
+    lib.bitcoinconsensus_verify_script_with_amount.restype = ctypes.c_int
+    lib.bitcoinconsensus_verify_script.argtypes = [
+        ctypes.c_char_p, uint, ctypes.c_char_p, uint, uint, uint, errptr]
+    lib.bitcoinconsensus_verify_script.restype = ctypes.c_int
+
+    # API v1 flag values remain unchanged; new flag is explicitly opt-in.
+    legacy = (1 << 0) | (1 << 2) | (1 << 4) | (1 << 9) | (1 << 10) | (1 << 11)
+    active = legacy | (1 << 16)
+    spk = bytes(script)
+    raw = signed_tx.serialize_with_witness()
+
+    def check(tx, value, flags, expected, code=0, index=0, script_bytes=spk):
+        err = ctypes.c_int(-1)
+        result = lib.bitcoinconsensus_verify_script_with_amount(
+            script_bytes, len(script_bytes), value, tx, len(tx), index, flags, ctypes.byref(err))
+        assert_equal((result, err.value), (expected, code))
+
+    check(raw, amount, active, 1)
+    check(raw, amount - 1, active, 0)
+    check(unsigned_tx.serialize_with_witness(), amount, active, 0)
+    check(unsigned_tx.serialize_with_witness(), amount, legacy, 1)
+    check(bad_signature.serialize_with_witness(), amount, active, 0)
+    check(bad_output.serialize_with_witness(), amount, active, 0)
+    check(raw, amount, 1 << 16, 0, 5)
+    check(raw, amount, 1 << 11, 0, 5)
+    check(raw, amount, active | (1 << 31), 0, 5)
+    check(raw, amount, active, 0, 1, index=1)
+    check(raw + b"\x00", amount, active, 0, 2)
+    check(raw[:4], amount, active, 0, 3)
+    # A legacy script is still valid under both flag sets (no witness).
+    legacy_tx = unsigned_tx.serialize_without_witness()
+    check(legacy_tx, amount, legacy, 1, script_bytes=bytes(CScript([OP_TRUE])))
+    check(legacy_tx, amount, active, 1, script_bytes=bytes(CScript([OP_TRUE])))
+    err = ctypes.c_int(-1)
+    assert_equal(lib.bitcoinconsensus_verify_script(
+        spk, len(spk), raw, len(raw), 0, active, ctypes.byref(err)), 0)
+    assert_equal(err.value, 4)
+    assert_equal(lib.bitcoinconsensus_verify_script_with_amount(
+        spk, len(spk), amount, raw, len(raw), 0, active | (1 << 31), None), 0)
+    err.value = -1
+    assert_equal(lib.bitcoinconsensus_verify_script_with_amount(
+        None, 1, amount, raw, len(raw), 0, active, ctypes.byref(err)), 0)
+    assert_equal(err.value, 7)
+
 
 def compact_target(target):
     """Match arith_uint256::GetCompact for a positive target."""
@@ -238,6 +298,7 @@ class MLDSA65Regtest(BitcoinTestFramework):
         bad_output = copy.deepcopy(valid_tx)
         bad_output.vout[0].nValue -= 1
         bad_output.rehash()
+        check_consensus_api(script, 24 * COIN, valid_tx, spend(1, False), bad_sig, bad_output)
         reject(activated, block(pre.hash, HEIGHT, [bad_output], 3))
         valid = block(pre.hash, HEIGHT, [valid_tx], 4)
         accept(activated, valid)

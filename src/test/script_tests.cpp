@@ -1482,6 +1482,72 @@ BOOST_AUTO_TEST_CASE(script_can_append_self)
     BOOST_CHECK(s == d);
 }
 
+#if defined(HAVE_CONSENSUS_LIB)
+BOOST_AUTO_TEST_CASE(mldsa65_consensus_api)
+{
+    BOOST_CHECK_EQUAL(bitcoinconsensus_version(), 2U);
+    const unsigned int legacy = bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL;
+    const unsigned int active = bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL_MLDSA65;
+    const unsigned int pq = bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65;
+    BOOST_CHECK_EQUAL(legacy & pq, 0U);
+    BOOST_CHECK_EQUAL(active, legacy | pq);
+    auto key = mldsa65::Generate();
+    mldsa65::PublicKey pub{};
+    mldsa65::KeyHash commitment{};
+    BOOST_REQUIRE(bool(key));
+    BOOST_REQUIRE(mldsa65::ExportPublic(key, pub));
+    BOOST_REQUIRE(mldsa65::PublicKeyHash(pub, commitment));
+    const std::vector<unsigned char> program(commitment.begin(), commitment.end());
+    const CScript output = CScript() << OP_1 << program;
+    const CMutableTransaction funding = BuildCreditingTransaction(output, 100000);
+    CMutableTransaction spend = BuildSpendingTransaction(CScript(), CScriptWitness(), funding);
+    const auto digest = MLDSA65SignatureHash(program, CTransaction(spend), 0, 100000);
+    mldsa65::Signature sig{};
+    BOOST_REQUIRE(mldsa65::Sign(key, digest.begin(), digest.size(), sig));
+    spend.vin[0].scriptWitness.stack = {{sig.begin(), sig.end()}, {pub.begin(), pub.end()}};
+    auto verify = [&](const CMutableTransaction& mtx, unsigned int flags, CAmount amount,
+                      int expected, bitcoinconsensus_error expectedError) {
+        CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
+        stream << CTransaction(mtx);
+        bitcoinconsensus_error error = bitcoinconsensus_ERR_TX_INDEX;
+        const int result = bitcoinconsensus_verify_script_with_amount(output.data(), output.size(),
+            amount, reinterpret_cast<const unsigned char*>(&stream[0]), stream.size(), 0, flags, &error);
+        BOOST_CHECK_EQUAL(result, expected);
+        BOOST_CHECK_EQUAL(error, expectedError);
+    };
+    verify(spend, active, 100000, 1, bitcoinconsensus_ERR_OK);
+    verify(spend, active, 99999, 0, bitcoinconsensus_ERR_OK);
+    auto bad = spend;
+    bad.vin[0].scriptWitness.stack[0][0] ^= 1;
+    verify(bad, active, 100000, 0, bitcoinconsensus_ERR_OK);
+    bad = spend;
+    bad.vin[0].scriptWitness.stack.clear();
+    verify(bad, active, 100000, 0, bitcoinconsensus_ERR_OK);
+    verify(bad, legacy, 100000, 1, bitcoinconsensus_ERR_OK);
+    verify(spend, pq, 100000, 0, bitcoinconsensus_ERR_INVALID_FLAGS);
+    verify(spend, bitcoinconsensus_SCRIPT_FLAGS_VERIFY_WITNESS, 100000, 0, bitcoinconsensus_ERR_INVALID_FLAGS);
+    verify(spend, active | (1U << 31), 100000, 0, bitcoinconsensus_ERR_INVALID_FLAGS);
+
+    CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
+    stream << CTransaction(spend);
+    bitcoinconsensus_error err = bitcoinconsensus_ERR_OK;
+    BOOST_CHECK_EQUAL(bitcoinconsensus_verify_script(output.data(), output.size(),
+        reinterpret_cast<const unsigned char*>(&stream[0]), stream.size(), 0, active, &err), 0);
+    BOOST_CHECK_EQUAL(err, bitcoinconsensus_ERR_AMOUNT_REQUIRED);
+
+    // In this test binary the static consensus object and the ML-DSA
+    // wrapper share the same OpenSSL default context. Inject a real
+    // provider selection failure, then restore it for subsequent tests.
+    struct RestoreProperties {
+        ~RestoreProperties() { EVP_set_default_properties(nullptr, nullptr); }
+    } restore;
+    BOOST_REQUIRE_EQUAL(EVP_set_default_properties(nullptr, "fips=yes"), 1);
+    verify(spend, active, 100000, 0, bitcoinconsensus_ERR_INTERNAL_ERROR);
+    BOOST_REQUIRE_EQUAL(EVP_set_default_properties(nullptr, nullptr), 1);
+    verify(spend, active, 100000, 1, bitcoinconsensus_ERR_OK);
+}
+#endif
+
 BOOST_AUTO_TEST_CASE(mldsa65_regtest_rules)
 {
     auto key = mldsa65::Generate();
