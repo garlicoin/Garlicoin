@@ -58,8 +58,10 @@ struct Params {
     int BIP65Height;
     /** Block height at which BIP66 becomes active */
     int BIP66Height;
-    /** Experimental opt-in regtest only. -1 disables the rule. */
+    /** -1 disables the rule. Mainnet height is a future coordinated release decision. */
     int MLDSA65Height = -1;
+    /** Select the mainnet signature and wallet domain, even while disabled. */
+    bool MLDSA65Mainnet = false;
     /**
      * Minimum blocks including miner confirmation of the total of 2016 blocks in a retargeting period,
      * (nPowTargetTimespan / nPowTargetSpacing) which is also used for BIP9 deployments.

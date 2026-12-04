@@ -1248,28 +1248,29 @@ uint256 SignatureHash(const CScript& scriptCode, const CTransaction& txTo, unsig
 
 uint256 MLDSA65SignatureHash(const std::vector<unsigned char>& program,
                              const CTransaction& txTo, unsigned int nIn,
-                             const CAmount& amount, const PrecomputedTransactionData* cache)
+                             const CAmount& amount, const PrecomputedTransactionData* cache, bool mainnet)
 {
     // BIP143 SIGHASH_ALL with the exact native witness output as scriptCode,
-    // then a separate, serialized, regtest-specific domain prefix.
+    // then a separate, serialized, network-specific domain prefix.
     const CScript scriptCode = CScript() << OP_1 << program;
     const uint256 inner = SignatureHash(scriptCode, txTo, nIn, SIGHASH_ALL, amount,
                                         SIGVERSION_WITNESS_V0, cache);
     CHashWriter writer(SER_GETHASH, 0);
-    writer << std::string("Garlicoin/PQ/ML-DSA-65/regtest/v1") << inner;
+    writer << std::string(mainnet ? "Garlicoin/PQ/ML-DSA-65/mainnet/v1" :
+                                   "Garlicoin/PQ/ML-DSA-65/regtest/v1") << inner;
     return writer.GetHash();
 }
 
 bool TransactionSignatureChecker::CheckMLDSA65(const std::vector<unsigned char>& signature,
                                                const std::vector<unsigned char>& pubkey,
                                                const std::vector<unsigned char>& program,
-                                               bool& internalError) const
+                                               bool& internalError, bool mainnet) const
 {
     internalError = false;
     if (!txTo || nIn >= txTo->vin.size() || program.size() != 32 ||
         signature.size() != mldsa65::SIGNATURE_SIZE ||
         pubkey.size() != mldsa65::PUBLIC_KEY_SIZE) return false;
-    const uint256 digest = MLDSA65SignatureHash(program, *txTo, nIn, amount, txdata);
+    const uint256 digest = MLDSA65SignatureHash(program, *txTo, nIn, amount, txdata, mainnet);
     const auto result = mldsa65::VerifyDetailed(pubkey.data(), pubkey.size(), digest.begin(), digest.size(),
                                                 signature.data(), signature.size());
     internalError = result == mldsa65::VerifyResult::INTERNAL_ERROR;
@@ -1427,7 +1428,8 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
             return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
         }
         bool internalError = false;
-        if (!checker.CheckMLDSA65(witness.stack[0], pubkey, program, internalError)) {
+        if (!checker.CheckMLDSA65(witness.stack[0], pubkey, program, internalError,
+                                   (flags & SCRIPT_VERIFY_MLDSA65_MAINNET) != 0)) {
             return set_error(serror, internalError ? SCRIPT_ERR_MLDSA65_INTERNAL : SCRIPT_ERR_CHECKSIGVERIFY);
         }
         return set_success(serror);

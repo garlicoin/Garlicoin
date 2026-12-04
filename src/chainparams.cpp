@@ -74,6 +74,9 @@ class CMainParams : public CChainParams {
 public:
     CMainParams() {
         strNetworkID = "main";
+        // Pre-production preparation only: no mainnet activation in this build.
+        consensus.MLDSA65Mainnet = true;
+        consensus.MLDSA65Height = -1;
         consensus.nSubsidyHalvingInterval = 690000;
         consensus.BIP16Height = 0;
         consensus.BIP34Height = 1;

@@ -60,12 +60,15 @@ enum
     // Experimental Garlicoin native ML-DSA-65 v1/32 rule. Requires P2SH,
     // WITNESS and the amount-aware entry point. Caller selects activation.
     bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65             = (1U << 16),
+    bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65_MAINNET     = (1U << 17), // domain selector, requires MLDSA65
     // Keep the API v1 mask unchanged: it represents pre-PQ rules.
     bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL                 = bitcoinconsensus_SCRIPT_FLAGS_VERIFY_P2SH | bitcoinconsensus_SCRIPT_FLAGS_VERIFY_DERSIG |
                                                                bitcoinconsensus_SCRIPT_FLAGS_VERIFY_NULLDUMMY | bitcoinconsensus_SCRIPT_FLAGS_VERIFY_CHECKLOCKTIMEVERIFY |
                                                                bitcoinconsensus_SCRIPT_FLAGS_VERIFY_CHECKSEQUENCEVERIFY | bitcoinconsensus_SCRIPT_FLAGS_VERIFY_WITNESS,
     bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL_MLDSA65         = bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL |
-                                                               bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65
+                                                               bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65,
+    bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL_MLDSA65_MAINNET = bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL_MLDSA65 |
+                                                               bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65_MAINNET
 };
 
 /// Returns 1 if the input nIn of the serialized transaction pointed to by
@@ -79,6 +82,8 @@ enum
 /// intentionally does not enforce the experimental ML-DSA rule. The new
 /// flag is experimental and must not be used as a mainnet activation signal.
 /// WITNESS requires P2SH. MLDSA65 additionally requires WITNESS.
+/// MAINNET selects the distinct mainnet signature domain and requires MLDSA65.
+/// Neither flag independently authorizes network activation.
 EXPORT_SYMBOL int bitcoinconsensus_verify_script(const unsigned char *scriptPubKey, unsigned int scriptPubKeyLen,
                                                  const unsigned char *txTo        , unsigned int txToLen,
                                                  unsigned int nIn, unsigned int flags, bitcoinconsensus_error* err);

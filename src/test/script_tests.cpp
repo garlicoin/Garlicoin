@@ -1517,6 +1517,18 @@ BOOST_AUTO_TEST_CASE(mldsa65_consensus_api)
     };
     verify(spend, active, 100000, 1, bitcoinconsensus_ERR_OK);
     verify(spend, active, 99999, 0, bitcoinconsensus_ERR_OK);
+    const unsigned int mainnetFlags = bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL_MLDSA65_MAINNET;
+    verify(spend, mainnetFlags, 100000, 0, bitcoinconsensus_ERR_OK);
+    verify(spend, legacy | bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65_MAINNET,
+           100000, 0, bitcoinconsensus_ERR_INVALID_FLAGS);
+    auto mainnetSpend = spend;
+    const auto mainnetDigest = MLDSA65SignatureHash(program, CTransaction(spend), 0, 100000, nullptr, true);
+    BOOST_CHECK(mainnetDigest != digest);
+    mldsa65::Signature mainnetSig{};
+    BOOST_REQUIRE(mldsa65::Sign(key, mainnetDigest.begin(), mainnetDigest.size(), mainnetSig));
+    mainnetSpend.vin[0].scriptWitness.stack[0].assign(mainnetSig.begin(), mainnetSig.end());
+    verify(mainnetSpend, mainnetFlags, 100000, 1, bitcoinconsensus_ERR_OK);
+    verify(mainnetSpend, active, 100000, 0, bitcoinconsensus_ERR_OK);
     auto bad = spend;
     bad.vin[0].scriptWitness.stack[0][0] ^= 1;
     verify(bad, active, 100000, 0, bitcoinconsensus_ERR_OK);
@@ -1581,7 +1593,7 @@ BOOST_AUTO_TEST_CASE(mldsa65_regtest_rules)
         bool CheckMLDSA65(const std::vector<unsigned char>&,
                           const std::vector<unsigned char>&,
                           const std::vector<unsigned char>&,
-                          bool& internalError) const override {
+                          bool& internalError, bool /*mainnet*/) const override {
             internalError = true;
             return false;
         }

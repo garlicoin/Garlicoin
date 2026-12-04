@@ -770,7 +770,7 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
 
         // Account for PQ verification before any expensive signature check.
         const unsigned int sigOpFlags = STANDARD_SCRIPT_VERIFY_FLAGS |
-                                        (pqNextBlock ? SCRIPT_VERIFY_MLDSA65 : 0U);
+                                        (pqNextBlock ? MLDSA65ScriptFlags(chainparams.GetConsensus().MLDSA65Mainnet) : 0U);
         int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, sigOpFlags);
 
         // nModifiedFees includes any fee deltas from PrioritiseTransaction
@@ -977,10 +977,10 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
 
         // No arbitrary flag override may enable PQ on another network or
         // disable witness/PQ checks on an opted-in regtest.
-        scriptVerifyFlags &= ~SCRIPT_VERIFY_MLDSA65;
+        scriptVerifyFlags &= ~MLDSA65ScriptFlags(true);
         if (pqExperiment) {
             scriptVerifyFlags |= STANDARD_SCRIPT_VERIFY_FLAGS;
-            if (pqNextBlock) scriptVerifyFlags |= SCRIPT_VERIFY_MLDSA65;
+            if (pqNextBlock) scriptVerifyFlags |= MLDSA65ScriptFlags(chainparams.GetConsensus().MLDSA65Mainnet);
         }
 
         // Check against previous transactions
@@ -1019,9 +1019,10 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
         // This cache check normally uses tip flags. The PQ rule must use
         // the next-block boundary, including the first enforcing block.
         if (pqExperiment) {
-            currentBlockScriptVerifyFlags &= ~SCRIPT_VERIFY_MLDSA65;
+            currentBlockScriptVerifyFlags &= ~MLDSA65ScriptFlags(true);
             if (pqNextBlock) {
-                currentBlockScriptVerifyFlags |= SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS | SCRIPT_VERIFY_MLDSA65;
+                currentBlockScriptVerifyFlags |= SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS |
+                    MLDSA65ScriptFlags(chainparams.GetConsensus().MLDSA65Mainnet);
             }
         }
         if (!CheckInputsFromMempoolAndCache(tx, state, view, pool, currentBlockScriptVerifyFlags, true, txdata))
@@ -1897,7 +1898,7 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consens
         flags |= SCRIPT_VERIFY_WITNESS;
         flags |= SCRIPT_VERIFY_NULLDUMMY;
         if (consensusparams.MLDSA65Height >= 0 && pindex->nHeight >= consensusparams.MLDSA65Height) {
-            flags |= SCRIPT_VERIFY_MLDSA65;
+            flags |= MLDSA65ScriptFlags(consensusparams.MLDSA65Mainnet);
         }
     }
 

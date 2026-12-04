@@ -211,6 +211,12 @@ BOOST_AUTO_TEST_CASE(pq_research_addresses_disabled)
     const auto main = CreateChainParams(CBaseChainParams::MAIN);
     const auto test = CreateChainParams(CBaseChainParams::TESTNET);
     const auto reg = CreateChainParams(CBaseChainParams::REGTEST);
+    BOOST_CHECK_EQUAL(main->GetConsensus().MLDSA65Height, -1);
+    BOOST_CHECK(main->GetConsensus().MLDSA65Mainnet);
+    BOOST_CHECK_EQUAL(test->GetConsensus().MLDSA65Height, -1);
+    BOOST_CHECK(!test->GetConsensus().MLDSA65Mainnet);
+    BOOST_CHECK_EQUAL(reg->GetConsensus().MLDSA65Height, -1);
+    BOOST_CHECK(!reg->GetConsensus().MLDSA65Mainnet);
     BOOST_CHECK(!IsValidDestinationString("grlc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sp5hcr0", *main));
     BOOST_CHECK(!IsValidDestinationString("tgrlc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0s74rmyy", *test));
     BOOST_CHECK(!IsValidDestinationString("rgrlc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slekf58", *reg));

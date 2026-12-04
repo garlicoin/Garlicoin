@@ -31,7 +31,7 @@ BLOCK_SPACING = 120
 def fixture(*args):
     return bytes.fromhex(subprocess.check_output([os.environ["GRLC_PQ_FIXTURE_SIGNER"], *args], text=True).strip())
 
-def digest(tx, i, script, amount):
+def digest(tx, i, script, amount, domain=DOMAIN):
     # Independent byte-level serialization of the experimental sighash.
     inner = hash256(
         struct.pack("<i", tx.nVersion)
@@ -43,7 +43,7 @@ def digest(tx, i, script, amount):
         + hash256(b"".join(v.serialize() for v in tx.vout))
         + struct.pack("<II", tx.nLockTime, 1)
     )
-    return hash256(ser_string(DOMAIN) + inner)
+    return hash256(ser_string(domain) + inner)
 
 def check_consensus_api(script, amount, signed_tx, unsigned_tx, bad_signature, bad_output):
     # Test the actual exported shared library from a separate Python
@@ -77,6 +77,15 @@ def check_consensus_api(script, amount, signed_tx, unsigned_tx, bad_signature, b
         assert_equal((result, err.value), (expected, code))
 
     check(raw, amount, active, 1)
+    mainnet_flags = active | (1 << 17)
+    check(raw, amount, mainnet_flags, 0)
+    check(raw, amount, legacy | (1 << 17), 0, 5)
+    mainnet_tx = copy.deepcopy(signed_tx)
+    mainnet_digest = digest(mainnet_tx, 0, script, amount, b"Garlicoin/PQ/ML-DSA-65/mainnet/v1")
+    mainnet_tx.wit.vtxinwit[0].scriptWitness.stack[0] = fixture("--regtest-sign", mainnet_digest.hex())
+    mainnet_raw = mainnet_tx.serialize_with_witness()
+    check(mainnet_raw, amount, mainnet_flags, 1)
+    check(mainnet_raw, amount, active, 0)
     check(raw, amount - 1, active, 0)
     check(unsigned_tx.serialize_with_witness(), amount, active, 0)
     check(unsigned_tx.serialize_with_witness(), amount, legacy, 1)

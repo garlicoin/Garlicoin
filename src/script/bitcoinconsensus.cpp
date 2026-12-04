@@ -77,7 +77,9 @@ static bool verify_flags(unsigned int flags)
 {
     static_assert(static_cast<unsigned int>(bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65) ==
                   static_cast<unsigned int>(SCRIPT_VERIFY_MLDSA65), "PQ API flag must match interpreter");
-    if (flags & ~static_cast<unsigned int>(bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL_MLDSA65))
+    static_assert(static_cast<unsigned int>(bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65_MAINNET) ==
+                  static_cast<unsigned int>(SCRIPT_VERIFY_MLDSA65_MAINNET), "PQ domain flag must match interpreter");
+    if (flags & ~static_cast<unsigned int>(bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL_MLDSA65_MAINNET))
         return false;
     // VerifyScript asserts WITNESS implies P2SH. Reject invalid combinations
     // at the public API boundary instead of letting untrusted callers abort.
@@ -85,6 +87,8 @@ static bool verify_flags(unsigned int flags)
         !(flags & bitcoinconsensus_SCRIPT_FLAGS_VERIFY_P2SH)) return false;
     if ((flags & bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65) &&
         !(flags & bitcoinconsensus_SCRIPT_FLAGS_VERIFY_WITNESS)) return false;
+    if ((flags & bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65_MAINNET) &&
+        !(flags & bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65)) return false;
     return true;
 }
 
