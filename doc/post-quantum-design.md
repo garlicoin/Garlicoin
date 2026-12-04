@@ -415,3 +415,51 @@ receive while locked, new issuance and actual spend. Full-pool creation
 and verification cost, GUI responsiveness and failure injection remain
 release-validation requirements; this bounded experiment is not a
 production wallet design.
+
+
+## PQ-02 — dynamic HD-style keypool (supersedes fixed pool)
+
+The previous finite 10000-entry design is replaced with independent
+receive/change lookahead windows, default 1000 per branch, configured
+via the existing -keypool and keypoolrefill. Keep v1 seed derivation:
+external child i uses index 2*i, internal child i uses 2*i+1. This
+preserves the original deterministic key namespace. The practical
+index limit is 2^31-1 children per branch; lookahead is capped at
+100000 per branch in research. Used keys remain known. No fixed
+10000-address issuance ceiling.
+
+Each public child commitment is stored as pqchild65v2(index) with a
+domain-separated HMAC-SHA256 tag of index and commitment under the
+wallet encryption master. pqstate65v2 stores two exclusive issuance
+cursors, two derived high-water marks, and a pending recovery flag.
+New records, state and minversion 180703 commit atomically. Ordinary
+unlock authenticates stored public entries once per process without
+regenerating their ML-DSA keys; issuance and spending independently
+derive and check the actual key. Legacy 180700 random encrypted
+records, 180701 deterministic records and 180702 fixed pools remain
+readable; migration preserves old indices, commitments and cursors.
+Older backups without legacy pool records are subject to lookahead
+discovery. Actual migration and corruption tests remain required.
+
+Ordinary receive issuance and change issuance reserve their own
+branch cursor and refill only missing keys before returning. Wallet
+transaction discovery advances observed cursors and persists a
+pending flag; refill while unlocked, or defer to unlock while locked.
+On initial creation, migration, expanded lookahead or pending
+recovery, scan complete history and mempool, repeating if discovery
+extends the pool (including out-of-order historical payments).
+Ordinary unlock with complete state does not rescan. A larger gap
+than lookahead can hide addresses, as in the legacy HD wallet;
+increase -keypool/keypoolrefill or optional recoverpqkeys lookahead
+and keep recent encrypted backups. Never reissue observed addresses;
+unobserved, previously issued addresses absent from an old backup
+cannot be identified. Old random keys still need their original
+backups. Current experiment continues to require unlocked issuance.
+No consensus, activation or client version change.
+
+Functional test uses a small 80-key window per branch to verify
+dynamic refill across multiple windows, separate branch counters,
+automatic backup restoration, exact UTXOs and late locked receipt.
+Initial recovery still holds chain/wallet locks during complete
+scan; GUI responsiveness, fault injection, real migration and
+performance validation remain open.

@@ -101,6 +101,7 @@ enum WalletFeature
     FEATURE_PQ_EXPERIMENT = 180700,
     FEATURE_PQ_DETERMINISTIC = 180701,
     FEATURE_PQ_AUTORECOVERY = 180702,
+    FEATURE_PQ_HD_POOL = 180703,
 
     FEATURE_LATEST = FEATURE_COMPRPUBKEY // HD is optional, use FEATURE_COMPRPUBKEY as latest version
 };
@@ -745,11 +746,22 @@ private:
 
     std::map<uint256, std::vector<unsigned char>> mapPQKeys;
     uint32_t nPQNextIndex{0};
-    // Public commitments only; private children are derived on demand.
+    // Legacy fixed pool is retained for migration; v2 children are indexed
+    // by the original v1 derivation index (even receive, odd change).
     std::vector<uint256> vPQPool;
     std::map<uint256, uint32_t> mapPQPool;
+    std::map<uint32_t, std::pair<uint256, uint256>> mapPQChildren;
+    uint32_t nPQNext[2]{0, 0};
+    uint32_t nPQDerived[2]{0, 0};
+    bool fPQStateLoaded{false};
     bool fPQPoolVerified{false};
+    bool fPQHistoryChecked{false};
+    bool fPQRescanRequired{false};
+    bool fPQRecovering{false};
+    bool fPQStateError{false};
     bool DerivePQKey(uint32_t index, uint256& id, mldsa65::Key& key) const;
+    bool TopUpPQPool(uint32_t external, uint32_t internal, uint32_t target, bool pending);
+    void TrackPQOutputs(const CTransaction& tx);
     std::unique_ptr<CWalletDBWrapper> dbw;
 
     /**
@@ -921,18 +933,21 @@ public:
     bool HasPQKeys() const;
     bool HavePQKey(const uint256& id) const override;
     bool PQWalletActive() const;
-    bool NewPQDestination(CTxDestination& dest);
+    bool NewPQDestination(CTxDestination& dest, bool internal = false);
     bool SignPQInput(const CTransaction& tx, unsigned int nIn, const CTxOut& prevout, SignatureData& data) const;
-    // Bounded research sequence. Count is an exclusive prefix end.
-    static constexpr uint32_t PQ_MAX_KEYS = 10000;
-    static constexpr uint32_t PQ_RECOVERY_BATCH = 1024;
+    static constexpr uint32_t PQ_LEGACY_KEYS = 10000;
+    static constexpr uint32_t PQ_MAX_BRANCH = 0x7fffffff;
+    static constexpr uint32_t PQ_MAX_LOOKAHEAD = 100000;
     bool LoadPQNextIndex(uint32_t next);
     bool LoadPQPool(const std::vector<uint256>& pool);
-    bool RecoverPQAutomatically();
+    bool LoadPQChild(uint32_t index, const std::pair<uint256, uint256>& record);
+    bool LoadPQState(const std::vector<uint32_t>& state);
+    bool RecoverPQAutomatically(uint32_t requested = 0);
     bool ValidPQIndex() const;
     uint32_t GetPQNextIndex() const;
-    bool RecoverPQKeys(uint32_t count);
-    bool GeneratePQKey(uint256& id);
+    uint32_t GetPQBranchIndex(bool internal) const;
+    uint32_t GetPQPoolSize(bool internal) const;
+    bool GeneratePQKey(uint256& id, bool internal);
     bool GetPQKey(const uint256& id, mldsa65::Key& key) const;
     bool AddCScript(const CScript& redeemScript) override;
     bool LoadCScript(const CScript& redeemScript);

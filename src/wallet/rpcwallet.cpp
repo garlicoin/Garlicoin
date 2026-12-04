@@ -176,15 +176,15 @@ static UniValue recoverpqkeys(const JSONRPCRequest& request)
     CWallet* const wallet = GetWalletForJSONRPCRequest(request);
     if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
     if (request.fHelp || request.params.size() != 1)
-        throw std::runtime_error("recoverpqkeys count\nExperimental regtest only. Optional advanced operation: reserve unused deterministic indices through count (maximum 10000). Ordinary recovery is automatic on unlock. Old random keys require their original backup.");
+        throw std::runtime_error("recoverpqkeys count\nExperimental regtest only. Optional advanced operation: extend lookahead to count per branch (maximum 100000) and rescan if expanded. Ordinary recovery is automatic on unlock. Old random keys require their original backup.");
     LOCK2(cs_main, wallet->cs_wallet);
     EnsurePQWalletActive(wallet, true);
     const int64_t count = request.params[0].get_int64();
     const uint32_t before = wallet->GetPQNextIndex();
-    if (count < 1 || count > CWallet::PQ_MAX_KEYS)
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid PQ recovery prefix or batch size");
-    if (!wallet->RecoverPQKeys(static_cast<uint32_t>(count)))
-        throw JSONRPCError(RPC_WALLET_ERROR, "PQ recovery failed; completed keys remain persisted, retry the same prefix");
+    if (count < 1 || count > CWallet::PQ_MAX_LOOKAHEAD)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid PQ lookahead size");
+    if (!wallet->RecoverPQAutomatically(static_cast<uint32_t>(count)))
+        throw JSONRPCError(RPC_WALLET_ERROR, "PQ recovery failed; complete block history and a working crypto backend are required");
     UniValue out(UniValue::VOBJ);
     out.pushKV("next_index", static_cast<int64_t>(wallet->GetPQNextIndex()));
     out.pushKV("restored", static_cast<int64_t>(wallet->GetPQNextIndex() - before));
@@ -200,6 +200,8 @@ static UniValue signpqrawtransaction(const JSONRPCRequest& request)
         throw std::runtime_error("signpqrawtransaction hexstring\nExperimental regtest only. All inputs must be confirmed native ML-DSA-65 UTXOs owned by this encrypted wallet. Does not broadcast or select coins.");
     LOCK2(cs_main, wallet->cs_wallet);
     EnsurePQWalletActive(wallet, true);
+    if (!wallet->RecoverPQAutomatically())
+        throw JSONRPCError(RPC_WALLET_ERROR, "Automatic PQ keypool recovery failed");
     CMutableTransaction tx;
     if (!DecodeHexTx(tx, request.params[0].get_str(), true, true))
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Invalid raw transaction");
@@ -376,7 +378,7 @@ UniValue getrawchangeaddress(const JSONRPCRequest& request)
     if (!request.params[0].isNull() && request.params[0].get_str() == "mldsa65") {
         EnsurePQWalletActive(pwallet, true);
         CTxDestination dest;
-        if (!pwallet->NewPQDestination(dest))
+        if (!pwallet->NewPQDestination(dest, true))
             throw JSONRPCError(RPC_WALLET_ERROR, "Failed to persist ML-DSA-65 change key");
         return EncodeDestination(dest);
     }
@@ -2414,6 +2416,9 @@ UniValue keypoolrefill(const JSONRPCRequest& request)
     }
 
     EnsureWalletIsUnlocked(pwallet);
+    if (pwallet->PQWalletActive() && pwallet->IsCrypted() &&
+        !pwallet->RecoverPQAutomatically(kpSize))
+        throw JSONRPCError(RPC_WALLET_ERROR, "Error refreshing PQ keypool.");
     pwallet->TopUpKeyPool(kpSize);
 
     if (pwallet->GetKeyPoolSize() < kpSize) {
@@ -2919,8 +2924,13 @@ UniValue getwalletinfo(const JSONRPCRequest& request)
     obj.push_back(Pair("unconfirmed_balance", ValueFromAmount(pwallet->GetUnconfirmedBalance())));
     obj.push_back(Pair("immature_balance",    ValueFromAmount(pwallet->GetImmatureBalance())));
     obj.push_back(Pair("txcount",       (int)pwallet->mapWallet.size()));
-    if (Params().GetConsensus().MLDSA65Height >= 0)
+    if (Params().GetConsensus().MLDSA65Height >= 0) {
         obj.push_back(Pair("pq_next_index", static_cast<int64_t>(pwallet->GetPQNextIndex())));
+        obj.push_back(Pair("pq_next_external", static_cast<int64_t>(pwallet->GetPQBranchIndex(false))));
+        obj.push_back(Pair("pq_next_internal", static_cast<int64_t>(pwallet->GetPQBranchIndex(true))));
+        obj.push_back(Pair("pq_keypoolsize", static_cast<int64_t>(pwallet->GetPQPoolSize(false))));
+        obj.push_back(Pair("pq_keypoolsize_hd_internal", static_cast<int64_t>(pwallet->GetPQPoolSize(true))));
+    }
     obj.push_back(Pair("keypoololdest", pwallet->GetOldestKeyPoolTime()));
     obj.push_back(Pair("keypoolsize", (int64_t)kpExternalSize));
     CKeyID masterKeyID = pwallet->GetHDChain().masterKeyID;

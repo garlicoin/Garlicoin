@@ -161,7 +161,7 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
     }
     if (address_type == OUTPUT_TYPE_MLDSA65)
         QMessageBox::information(this, tr("Experimental ML-DSA-65"),
-            tr("Keep encrypted wallet.dat backups. Deterministic PQ recovery runs automatically when unlocking a restored wallet. Old random keys still require their original backup. Use only disposable regtest funds."));
+            tr("Keep recent encrypted wallet.dat backups. The PQ keypool refills automatically and recovery follows its lookahead, like the HD wallet. Large unused gaps may require a larger keypool. Old random keys require their original backup. Use only disposable regtest funds."));
     SendCoinsRecipient info(address, label,
         ui->reqAmount->value(), ui->reqMessage->text());
     ReceiveRequestDialog *dialog = new ReceiveRequestDialog(this);

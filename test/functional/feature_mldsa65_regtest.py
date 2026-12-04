@@ -100,7 +100,7 @@ class MLDSA65Regtest(BitcoinTestFramework):
     def set_test_params(self):
         self.num_nodes = 3
         self.setup_clean_chain = True
-        self.extra_args = [["-regtestmldsaheight=105", "-assumevalid=0", "-par=1"],
+        self.extra_args = [["-regtestmldsaheight=105", "-assumevalid=0", "-par=1", "-keypool=80"],
                            ["-assumevalid=0", "-par=1"],
                            ["-regtestmldsaheight=105", "-assumevalid=0", "-par=1"]]
 
@@ -327,7 +327,11 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert_equal(legacy.validateaddress(address)["isvalid"], False)
         scriptpq = bytes.fromhex(activated.getpqaddressinfo(address)["scriptPubKey"])
         assert_equal(len(scriptpq), 34)
-        assert_equal(activated.getwalletinfo()["walletversion"], 180702)
+        assert_equal(activated.getwalletinfo()["walletversion"], 180703)
+        assert_equal(activated.getwalletinfo()["pq_keypoolsize"], 80)
+        assert_equal(activated.getwalletinfo()["pq_keypoolsize_hd_internal"], 80)
+        assert_equal(activated.getwalletinfo()["pq_next_external"], 1)
+        assert_equal(activated.getwalletinfo()["pq_next_internal"], 0)
         assert_equal(activated.getwalletinfo()["pq_next_index"], 1)
         assert_raises_rpc_error(-4, "backupwallet", activated.dumpwallet,
                                 os.path.join(self.options.tmpdir, "unsupported-pq-dump.txt"))
@@ -381,6 +385,8 @@ class MLDSA65Regtest(BitcoinTestFramework):
         change_rpc = activated.getrawchangeaddress("mldsa65")
         assert change_rpc.startswith("rgrlc1p") and change_rpc != receive
         assert_equal(activated.validateaddress(change_rpc)["ismine"], True)
+        assert_equal(activated.getwalletinfo()["pq_next_internal"], 1)
+        assert_equal(activated.getwalletinfo()["pq_keypoolsize_hd_internal"], 80)
         receive_script = bytes.fromhex(activated.getpqaddressinfo(receive)["scriptPubKey"])
         wallet_funding = create_transaction(parent_tx, 0, b"", 20 * COIN, CScript(receive_script))
         wallet_funding.rehash()
@@ -419,8 +425,9 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert_equal(activated.validateaddress(receive)["ismine"], True)
         self.log.info("ML-DSA-65 standard receive, balance, listunspent, sendtoaddress, PQ change, fee and restart passed")
 
-        # Large unused gap, then an actual receive/change. A finite gap
-        # heuristic would miss this funded address.
+        # Exercise two lookahead windows. Each funded anchor is within 80
+        # indices of the previous one, but the second lies beyond the
+        # initial pool restored from the old backup.
         activated.walletpassphrase(passphrase, 600)
         for _ in range(64):
             activated.getnewaddress("", "mldsa65")
@@ -429,6 +436,15 @@ class MLDSA65Regtest(BitcoinTestFramework):
         gap_txid = activated.sendtoaddress(gap_target, 1)
         mined = activated.generatetoaddress(1, legacy_address, 1000000)
         assert gap_txid in activated.getblock(mined[0])["tx"]
+        for _ in range(64):
+            activated.getnewaddress("", "mldsa65")
+        far_target = activated.getnewaddress("", "mldsa65")
+        far_txid = activated.sendtoaddress(far_target, 1)
+        mined = activated.generatetoaddress(1, legacy_address, 1000000)
+        assert far_txid in activated.getblock(mined[0])["tx"]
+        assert activated.getwalletinfo()["pq_next_external"] > 80
+        assert_equal(activated.getwalletinfo()["pq_keypoolsize"], 80)
+        assert_equal(activated.getwalletinfo()["pq_keypoolsize_hd_internal"], 80)
         expected_coins = sorted((o["txid"], o["vout"], o["amount"], o["address"])
                                 for o in activated.listunspent(1))
         expected_balance = activated.getbalance()
@@ -454,8 +470,11 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert_equal(activated.getwalletinfo()["pq_next_index"], 0)
         assert_equal(activated.getpqaddressinfo(address)["known"], False)
         activated.walletpassphrase(passphrase, 600)
-        assert_equal(activated.getwalletinfo()["pq_next_index"], funded_next)
-        for recovered in (address, receive, change_rpc, destination, gap_target, future_address):
+        # The old backup cannot infer the unused change_rpc issuance if
+        # no later change was used; the funded high-water marks are sufficient.
+        assert activated.getwalletinfo()["pq_next_index"] <= funded_next
+        assert activated.getwalletinfo()["pq_next_external"] > 80
+        for recovered in (address, receive, change_rpc, destination, gap_target, far_target, future_address):
             assert_equal(activated.getpqaddressinfo(recovered)["known"], True)
         assert_equal(activated.getbalance(), expected_balance)
         assert_equal(sorted((o["txid"], o["vout"], o["amount"], o["address"])
@@ -477,7 +496,7 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert activated.getwalletinfo()["pq_next_index"] > funded_next
         activated.walletpassphrase(passphrase, 600)
         next_address = activated.getnewaddress("", "mldsa65")
-        assert next_address not in (address, receive, change_rpc, destination, gap_target, future_address)
+        assert next_address not in (address, receive, change_rpc, destination, gap_target, far_target, future_address)
         activated.settxfee(Decimal("0.001"))
         recovered_spend = activated.sendtoaddress(next_address, 1)
         mined = activated.generatetoaddress(1, legacy_address, 1000000)

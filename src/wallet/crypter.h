@@ -134,6 +134,7 @@ protected:
     bool Unlock(const CKeyingMaterial& vMasterKeyIn);
     CryptedKeyMap mapCryptedKeys;
     bool DerivePQSeed(uint32_t index, CKeyingMaterial& seed) const;
+    bool PQChildTag(uint32_t index, const uint256& id, uint256& tag) const;
     bool WrapPQSeed(const uint256& id, const CKeyingMaterial& seed,
                     std::vector<unsigned char>& record) const;
     bool UnwrapPQSeed(const uint256& id, const std::vector<unsigned char>& record,
