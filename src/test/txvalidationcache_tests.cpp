@@ -433,11 +433,32 @@ BOOST_FIXTURE_TEST_CASE(mldsa65_cache_flags_and_witness, TestingSetup)
     BOOST_REQUIRE(check(bad, active, true, &queued));
     BOOST_CHECK_EQUAL(queued.size(), 2U); // failed second input cannot cache whole tx
     queued.clear();
-    BOOST_REQUIRE(check(spend, active, false, &queued)); // consume cached success
+    BOOST_REQUIRE(check(spend, active, false, &queued)); // mark success discardable
     BOOST_CHECK(queued.empty());
     queued.clear();
+    // CuckooCache::contains(e, true) marks a slot discardable; it does
+    // not erase its value. Without intervening inserts it remains a hit.
     BOOST_REQUIRE(check(spend, active, false, &queued));
+    BOOST_CHECK(queued.empty());
+
+    // A cold cache / different witness still requires real checks.
+    // Use a fresh valid signature with a different committed message
+    // (changed output amount) to avoid depending on random eviction.
+    auto fresh = spend;
+    fresh.vout[0].nValue -= 1;
+    for (unsigned i = 0; i < fresh.vin.size(); ++i) {
+        const auto digest = MLDSA65SignatureHash(program, CTransaction(fresh), i, 100000);
+        mldsa65::Signature sig{};
+        BOOST_REQUIRE(mldsa65::Sign(key, digest.begin(), digest.size(), sig));
+        fresh.vin[i].scriptWitness.stack[0].assign(sig.begin(), sig.end());
+    }
+    queued.clear();
+    BOOST_REQUIRE(check(fresh, active, false, &queued));
     BOOST_CHECK_EQUAL(queued.size(), 2U);
+    BOOST_REQUIRE(check(fresh, active, false, nullptr));
+    queued.clear();
+    BOOST_REQUIRE(check(fresh, active, false, &queued));
+    BOOST_CHECK_EQUAL(queued.size(), 2U); // no-store verification did not insert
 }
 
 BOOST_AUTO_TEST_SUITE_END()

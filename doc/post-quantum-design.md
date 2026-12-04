@@ -662,7 +662,7 @@ This bounded mutation campaign is not continuous coverage-guided fuzzing.
 Core unit tests exercise the real whole-transaction script execution
 cache: preactivation success cannot authorize active unsigned spends,
 valid witness cache hit, same txid with altered witness cannot hit,
-partial failure not cached, cache consumption. PQ does not use the
+partial failure not cached, lazy discard marking and no-store verification. PQ does not use the
 ECDSA signature cache. Integrated regtest uses actual signed native
 inputs to reject 17 vs accept 16 at the mempool boundary and reject
 81 vs accept 80 at the block boundary, with elapsed RPC wall times.
