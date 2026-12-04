@@ -205,6 +205,31 @@ jobs:
             exit 1
           fi
 
+      - name: Published 0.18.6 mixed-version P2P compatibility
+        if: matrix.label == 'linux-x86_64'
+        env:
+          GARLICOIN_SCRYPT: '1'
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/garlicoin-0.18.6-linux-x86_64.tar.gz"
+          curl --fail --location --retry 3 --proto '=https' \
+            -o "$archive" https://github.com/garlicoin/Garlicoin/releases/download/v0.18.6/garlicoin-0.18.6-linux-x86_64.tar.gz
+          echo "d57049f6929c4927a1819344abe717fa083ec74a1bfd2c4f6e1345273711bfbf  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/grlc-0.18.6"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/grlc-0.18.6"
+          mapfile -t binaries < <(find "$RUNNER_TEMP/grlc-0.18.6" -type f -name garlicoind)
+          test "${#binaries[@]}" -eq 1
+          export GRLC_LEGACY_DAEMON="${binaries[0]}"
+          test -x "$GRLC_LEGACY_DAEMON"
+          "$GRLC_LEGACY_DAEMON" --version
+          testdir="$RUNNER_TEMP/grlc-mixed-version-regtest"
+          if ! python test/functional/feature_mldsa65_legacy_compatibility.py --srcdir="$PWD/src" --tmpdir="$testdir"; then
+            if [ -d "$testdir" ]; then
+              python test/functional/combine_logs.py "$testdir" || true
+            fi
+            exit 1
+          fi
+
       - name: Upload Windows test executable and public fixtures
         if: matrix.label == 'windows-cross-build'
         uses: actions/upload-artifact@v4

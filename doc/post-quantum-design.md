@@ -717,3 +717,20 @@ on-disk missing/altered-record fixtures, migration of 180700/1/2,
 authenticated cursor rollback resistance, failure to persist the
 recovery marker, physical storage faults and external security audit.
 No wallet schema, derivation or consensus change. No mainnet activation.
+
+
+## Published 0.18.6 mixed-version compatibility
+
+The Linux x86_64 CI additionally downloads the actual published
+0.18.6 release archive, pins its SHA-256 (d57049f6929c4927a1819344abe717fa083ec74a1bfd2c4f6e1345273711bfbf),
+and launches its daemon alongside the research daemon on fresh
+isolated regtest datadirs. No same-binary substitution. Native old
+and new mining, P2P block synchronization, bidirectional legacy and
+SegWit payment relay, old-mined activation block, new-mined PQ
+funding/spend blocks, old mining after PQ blocks, restart and balance
+persistence are asserted. The old daemon does not understand PQ
+addresses or enforce PQ signatures; it is not required to relay PQ
+transactions in its mempool. This tests valid-chain compatibility,
+not deployment signaling or mainnet activation. Actual old wallet
+file migration/downgrade and independent security audit remain
+separate. No production source changes.
