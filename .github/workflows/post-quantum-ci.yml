@@ -1,0 +1,74 @@
+name: Post-Quantum Research CI
+
+on:
+  push:
+    branches: [research/ml-dsa-65]
+  pull_request:
+    branches: [research/ml-dsa-65]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pq-research-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mldsa65:
+    name: ML-DSA-65 / ${{ matrix.host }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            host: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            host: aarch64-unknown-linux-gnu
+    env:
+      HOST: ${{ matrix.host }}
+      ACVP_REV: 65370b861b96efd30dfe0daae607bde26a78a5c8
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends autoconf automake autotools-dev bsdmainutils build-essential ca-certificates ccache curl git libtool pkg-config python3
+
+      - name: Cache pinned depends
+        uses: actions/cache@v4
+        with:
+          path: |
+            depends/built
+            depends/sources
+          key: garlicoin-depends-headless-${{ runner.os }}-${{ env.HOST }}-${{ hashFiles('depends/**') }}
+
+      - name: Build Garlicoin's pinned dependencies
+        run: make -j2 -C depends HOST="$HOST" NO_QT=1 NO_WALLET=1 NO_UPNP=1
+
+      - name: Compile isolated ML-DSA research executable
+        run: |
+          set -euo pipefail
+          prefix="$PWD/depends/$HOST"
+          test -f "$prefix/lib/libcrypto.a"
+          grep -q 'OpenSSL 3.5.9' "$prefix/include/openssl/opensslv.h"
+          c++ -std=c++11 -O2 -Wall -Wextra -Werror -I src -I "$prefix/include" \
+            src/crypto/mldsa.cpp src/test/mldsa_tests.cpp "$prefix/lib/libcrypto.a" \
+            -pthread -ldl -o /tmp/grlc-mldsa-tests
+
+      - name: Prepare pinned NIST ACVP key generation vectors
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 \
+            "https://raw.githubusercontent.com/usnistgov/ACVP-Server/$ACVP_REV/gen-val/json-files/ML-DSA-keyGen-FIPS204/internalProjection.json" \
+            -o /tmp/grlc-acvp-keygen.json
+          python3 test/pq/prepare_keygen_vectors.py /tmp/grlc-acvp-keygen.json /tmp/grlc-keygen.txt
+
+      - name: Run cryptographic smoke tests and NIST key generation KATs
+        run: /tmp/grlc-mldsa-tests /tmp/grlc-keygen.txt
