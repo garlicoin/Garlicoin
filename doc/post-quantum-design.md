@@ -734,3 +734,23 @@ transactions in its mempool. This tests valid-chain compatibility,
 not deployment signaling or mainnet activation. Actual old wallet
 file migration/downgrade and independent security audit remain
 separate. No production source changes.
+
+
+### Published 0.18.6 wallet migration
+
+The same mixed-version regtest reuses its synchronized chain to migrate
+actual plaintext and encrypted wallet.dat backups from the published
+0.18.6 binary into the stopped research daemon. Exact confirmed,
+unconfirmed and immature balance, UTXOs, transaction history, address
+labels, ownership and legacy HD identity are compared at a fixed tip.
+Legacy private-key possession is tested via message signatures, without
+private-key export. The encrypted case verifies locked state, wrong
+passphrase rejection, original passphrase, automatic PQ initialization
+and preserved legacy state; it spends a specific old wallet UTXO into
+PQ, restarts, then spends the PQ output. Finally the actual published
+0.18.6 binary must reject a copy of the migrated PQ wallet with the
+newer-wallet diagnostic; the original old wallet is restored.
+
+This covers normal HD BDB wallet migration, not arbitrary corrupt
+wallet salvage, all historical formats, GUI migration, or mainnet
+activation. Tests only; no production source change.
