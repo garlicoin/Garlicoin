@@ -135,8 +135,7 @@ std::string AccountFromValue(const UniValue& value)
     return strAccount;
 }
 
-// Separate research interface: normal destination decoding, balance
-// tracking and automatic coin selection are not enabled yet.
+// Explicit raw-signing and address introspection research interface.
 static void EnsurePQWalletActive(CWallet* wallet, bool unlock)
 {
     const auto& params = Params().GetConsensus();

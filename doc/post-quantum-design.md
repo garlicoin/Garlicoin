@@ -288,3 +288,5 @@ PQ change, mining and restart. All results pending. Full cross-platform
 integrated Core, independent security audit, production relay/dust
 policy and old release compatibility still required. No mainnet
 activation or version bump.
+
+Wallet-side PQ dust estimation additionally uses the provisional sigop-adjusted spend size on opted-in regtest. Relay dust policy is unchanged. Ordinary non-opted-in wallet coin availability and wrapped-script ownership remain unchanged.

@@ -2411,7 +2411,8 @@ void CWallet::AvailableCoins(std::vector<COutput> &vCoins, bool fOnlySafe, const
 
                 // Ownership remains stable across reorgs, but automatic spending
                 // of experimental PQ coins requires activation and confirmation.
-                if (IsMLDSA65Script(pcoin->tx->vout[i].scriptPubKey) &&
+                if (Params().GetConsensus().MLDSA65Height >= 0 &&
+                    IsMLDSA65Script(pcoin->tx->vout[i].scriptPubKey) &&
                     (!PQWalletActive() || nDepth < 1)) continue;
 
                 bool fSpendableIn = ((mine & ISMINE_SPENDABLE) != ISMINE_NO) || (coinControl && coinControl->fAllowWatchOnly && (mine & ISMINE_WATCH_SOLVABLE) != ISMINE_NO);
@@ -2827,6 +2828,19 @@ OutputType CWallet::TransactionChangeType(OutputType change_type, const std::vec
     return g_address_type;
 }
 
+// The production relay dust policy is unchanged. For opt-in wallet
+// transactions, avoid creating outputs whose provisional verification cost
+// makes their future spend uneconomical even at the current discard rate.
+static CAmount WalletDustThreshold(const CTxOut& out, const CFeeRate& rate, bool pqExperiment)
+{
+    const CAmount legacy = GetDustThreshold(out, rate);
+    if (!pqExperiment || !IsMLDSA65Script(out.scriptPubKey)) return legacy;
+    const int64_t spendWeight = 4 * 41 + 1 + 3 + mldsa65::SIGNATURE_SIZE + 3 + mldsa65::PUBLIC_KEY_SIZE;
+    const int64_t bytes = GetSerializeSize(out, SER_DISK, 0) +
+                          GetVirtualTransactionSize(spendWeight, MLDSA65_SIGOP_COST);
+    return std::max(legacy, rate.GetFee(bytes));
+}
+
 bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletTx& wtxNew, CReserveKey& reservekey, CAmount& nFeeRet,
                                 int& nChangePosInOut, std::string& strFailReason, const CCoinControl& coin_control, bool sign)
 {
@@ -2979,7 +2993,7 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                         }
                     }
 
-                    if (IsDust(txout, ::dustRelayFee))
+                    if (txout.nValue < WalletDustThreshold(txout, ::dustRelayFee, pqExperiment))
                     {
                         if (recipient.fSubtractFeeFromAmount && nFeeRet > 0)
                         {
@@ -3040,7 +3054,7 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
 
                     // Never create dust outputs; if we would, just
                     // add the dust to the fee.
-                    if (IsDust(newTxOut, discard_rate))
+                    if (newTxOut.nValue < WalletDustThreshold(newTxOut, discard_rate, pqExperiment))
                     {
                         nChangePosInOut = -1;
                         nFeeRet += nChange;
@@ -3131,7 +3145,7 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                     if (nChangePosInOut == -1 && nSubtractFeeFromAmount == 0 && pick_new_inputs) {
                         unsigned int tx_size_with_change = nBytes + change_prototype_size + 2; // Add 2 as a buffer in case increasing # of outputs changes compact size
                         CAmount fee_needed_with_change = GetMinimumFee(tx_size_with_change, coin_control, ::mempool, ::feeEstimator, nullptr);
-                        CAmount minimum_value_for_change = GetDustThreshold(change_prototype_txout, discard_rate);
+                        CAmount minimum_value_for_change = WalletDustThreshold(change_prototype_txout, discard_rate, pqExperiment);
                         if (nFeeRet >= fee_needed_with_change + minimum_value_for_change) {
                             pick_new_inputs = false;
                             nFeeRet = fee_needed_with_change;

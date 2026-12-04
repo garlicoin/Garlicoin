@@ -108,7 +108,8 @@ isminetype IsMine(const CKeyStore &keystore, const CScript& scriptPubKey, bool& 
         CScript subscript;
         if (keystore.GetCScript(scriptID, subscript)) {
             // The new consensus rule explicitly disallows wrapped v1/32.
-            if (IsMLDSA65Script(subscript)) return ISMINE_NO;
+            uint256 pqid;
+            if (GetMLDSA65Commitment(subscript, pqid) && keystore.HavePQKey(pqid)) return ISMINE_NO;
             isminetype ret = IsMine(keystore, subscript, isInvalid);
             if (ret == ISMINE_SPENDABLE || ret == ISMINE_WATCH_SOLVABLE || (ret == ISMINE_NO && isInvalid))
                 return ret;
