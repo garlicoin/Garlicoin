@@ -438,12 +438,13 @@ bool CWallet::SignPQInput(const CTransaction& tx, unsigned int nIn, const CTxOut
     mldsa65::Signature sig{};
     if (!GetPQKey(id, key) || !mldsa65::ExportPublic(key, pub)) return false;
     const std::vector<unsigned char> program(id.begin(), id.end());
-    const uint256 digest = MLDSA65SignatureHash(program, tx, nIn, prevout.nValue);
+    const uint256 digest = MLDSA65SignatureHash(program, tx, nIn, prevout.nValue, nullptr,
+                                               Params().GetConsensus().MLDSA65Mainnet);
     if (!mldsa65::Sign(key, digest.begin(), digest.size(), sig)) return false;
     data.scriptSig.clear();
     data.scriptWitness.stack = {{sig.begin(), sig.end()}, {pub.begin(), pub.end()}};
     return VerifyScript(data.scriptSig, prevout.scriptPubKey, &data.scriptWitness,
-                        STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_MLDSA65,
+                        STANDARD_SCRIPT_VERIFY_FLAGS | MLDSA65ScriptFlags(Params().GetConsensus().MLDSA65Mainnet),
                         TransactionSignatureChecker(&tx, nIn, prevout.nValue));
 }
 
@@ -506,7 +507,9 @@ bool CWallet::LoadPQState(const std::vector<uint32_t>& state)
 bool CWallet::ValidPQIndex() const
 {
     LOCK(cs_wallet);
-    if (nWalletVersion == FEATURE_PQ_HD_POOL) {
+    if (nWalletVersion == FEATURE_PQ_HD_POOL || nWalletVersion == FEATURE_PQ_MAINNET_HD_POOL) {
+        if (nWalletVersion == FEATURE_PQ_MAINNET_HD_POOL &&
+            (nPQNextIndex != 0 || !vPQPool.empty() || !mapPQKeys.empty())) return false;
         if (!fPQStateLoaded ||
             mapPQChildren.size() != static_cast<uint64_t>(nPQDerived[0]) + nPQDerived[1] ||
             nPQNext[0] < (nPQNextIndex + 1) / 2 || nPQNext[1] < nPQNextIndex / 2) return false;
@@ -552,7 +555,7 @@ bool CWallet::DerivePQKey(uint32_t index, uint256& id, mldsa65::Key& key) const
     key.reset();
     if (index / 2 >= PQ_MAX_BRANCH) return false;
     CKeyingMaterial plain;
-    if (!DerivePQSeed(index, plain) || plain.size() != mldsa65::SEED_SIZE) return false;
+    if (!DerivePQSeed(index, plain, Params().GetConsensus().MLDSA65Mainnet) || plain.size() != mldsa65::SEED_SIZE) return false;
     ScopedPQSeed seed;
     std::copy(plain.begin(), plain.end(), seed.value.begin());
     auto derived = mldsa65::FromSeed(seed.value);
@@ -583,7 +586,7 @@ bool CWallet::TopUpPQPool(uint32_t external, uint32_t internal, uint32_t target,
             const uint32_t index = 2 * i + chain;
             uint256 id, tag;
             mldsa65::Key key(nullptr, EVP_PKEY_free);
-            if (!DerivePQKey(index, id, key) || !PQChildTag(index, id, tag)) return false;
+            if (!DerivePQKey(index, id, key) || !PQChildTag(index, id, tag, Params().GetConsensus().MLDSA65Mainnet)) return false;
             const auto old = mapPQPool.find(id);
             if ((old != mapPQPool.end() && old->second != index) ||
                 !added.insert(id).second ||
@@ -596,7 +599,7 @@ bool CWallet::TopUpPQPool(uint32_t external, uint32_t internal, uint32_t target,
     if (fPQStateLoaded && children.empty() && next[0] == nPQNext[0] &&
         next[1] == nPQNext[1] && pending == fPQRescanRequired) return true;
     const std::vector<uint32_t> state{next[0], next[1], ends[0], ends[1], pending ? 1u : 0u};
-    if (!CWalletDB(*dbw).WritePQState(state, children)) {
+    if (!CWalletDB(*dbw).WritePQState(state, children, Params().GetConsensus().MLDSA65Mainnet)) {
         // A database error (including uncertain commit outcome) must not
         // allow a second issuance using potentially stale in-memory state.
         fPQStateError = true;
@@ -609,7 +612,7 @@ bool CWallet::TopUpPQPool(uint32_t external, uint32_t internal, uint32_t target,
     nPQDerived[0] = ends[0]; nPQDerived[1] = ends[1];
     fPQStateLoaded = true;
     fPQRescanRequired = pending;
-    LoadMinVersion(FEATURE_PQ_HD_POOL);
+    LoadMinVersion(PQPoolWalletFeature(Params().GetConsensus().MLDSA65Mainnet));
     return true;
 }
 
@@ -630,7 +633,7 @@ void CWallet::TrackPQOutputs(const CTransaction& tx)
     // A previously unissued lookahead key appeared: old-backup discovery.
     // Persist the high-water marks and a pending scan before advancing.
     const std::vector<uint32_t> state{next[0], next[1], nPQDerived[0], nPQDerived[1], 1};
-    if (!CWalletDB(*dbw).WritePQState(state, {})) {
+    if (!CWalletDB(*dbw).WritePQState(state, {}, Params().GetConsensus().MLDSA65Mainnet)) {
         fPQStateError = true;
         LogPrintf("PQ keypool cursor persistence failed; restart wallet before further issuance\n");
         return;
@@ -649,7 +652,7 @@ bool CWallet::RecoverPQAutomatically(uint32_t requested)
     LOCK2(cs_main, cs_wallet);
     if (!PQWalletActive()) return true;
     if (!IsCrypted() || IsLocked() || fPQStateError || fPQRecovering ||
-        nWalletVersion > FEATURE_PQ_HD_POOL || requested > PQ_MAX_LOOKAHEAD) return false;
+        nWalletVersion > PQPoolWalletFeature(Params().GetConsensus().MLDSA65Mainnet) || requested > PQ_MAX_LOOKAHEAD) return false;
     const uint32_t target = PQPoolTarget(requested);
     struct RecoveryGuard {
         bool& active;
@@ -666,7 +669,7 @@ bool CWallet::RecoverPQAutomatically(uint32_t requested)
     if (!fPQPoolVerified) {
         for (const auto& entry : mapPQChildren) {
             uint256 tag;
-            if (!PQChildTag(entry.first, entry.second.first, tag) || tag != entry.second.second) return false;
+            if (!PQChildTag(entry.first, entry.second.first, tag, Params().GetConsensus().MLDSA65Mainnet) || tag != entry.second.second) return false;
         }
         fPQPoolVerified = true;
     }
@@ -1359,7 +1362,7 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose)
                 // written. If not, the operator must restore/rescan.
                 if (fPQStateLoaded) {
                     const std::vector<uint32_t> state{nPQNext[0], nPQNext[1], nPQDerived[0], nPQDerived[1], 1};
-                    if (!walletdb.WritePQState(state, {}))
+                    if (!walletdb.WritePQState(state, {}, Params().GetConsensus().MLDSA65Mainnet))
                         LogPrintf("PQ wallet transaction and recovery marker write failed; restore or rescan from backup\n");
                 }
             }
@@ -3394,7 +3397,7 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                     for (const auto& coin : setCoins)
                         prevouts.AddCoin(coin.outpoint, Coin(coin.txout, 1, false), false);
                     pqSigOpCost = GetTransactionSigOpCost(CTransaction(txNew), prevouts,
-                        STANDARD_SCRIPT_VERIFY_FLAGS | SCRIPT_VERIFY_MLDSA65);
+                        STANDARD_SCRIPT_VERIFY_FLAGS | MLDSA65ScriptFlags(params.MLDSA65Mainnet));
                     if (pqSigOpCost > MAX_STANDARD_TX_SIGOPS_COST) {
                         strFailReason = "Transaction exceeds experimental sigop budget";
                         return false;

@@ -207,6 +207,7 @@ BOOST_AUTO_TEST_CASE(pq_seed_authenticated_encryption)
         using CCryptoKeyStore::Unlock;
         using CCryptoKeyStore::DerivePQSeed;
         using CCryptoKeyStore::WrapPQSeed;
+        using CCryptoKeyStore::PQChildTag;
         using CCryptoKeyStore::UnwrapPQSeed;
     } store;
     CKey legacy;
@@ -221,6 +222,18 @@ BOOST_AUTO_TEST_CASE(pq_seed_authenticated_encryption)
     CKeyingMaterial derived;
     BOOST_REQUIRE(store.DerivePQSeed(0, derived));
     BOOST_CHECK(HexStr(derived.begin(), derived.end()) == "efa6ea76d0269243a9e1723cccf57cfb566d249fbfc7251f66191ce64e036461");
+    CKeyingMaterial mainnetSeed;
+    BOOST_REQUIRE(store.DerivePQSeed(0, mainnetSeed, true));
+    BOOST_CHECK(mainnetSeed != derived);
+    CKeyingMaterial repeated;
+    BOOST_REQUIRE(store.DerivePQSeed(0, repeated, true));
+    BOOST_CHECK(mainnetSeed == repeated);
+    uint256 regtestTag, mainnetTag, repeatedTag;
+    BOOST_REQUIRE(store.PQChildTag(0, id, regtestTag));
+    BOOST_REQUIRE(store.PQChildTag(0, id, mainnetTag, true));
+    BOOST_REQUIRE(store.PQChildTag(0, id, repeatedTag, true));
+    BOOST_CHECK(mainnetTag != regtestTag);
+    BOOST_CHECK(mainnetTag == repeatedTag);
     BOOST_REQUIRE(store.DerivePQSeed(1, derived));
     BOOST_CHECK(HexStr(derived.begin(), derived.end()) == "a04a62c809017474acfc4641951f9476a8bf839ab2360d5f72e5c7e6a45d4f91");
     BOOST_REQUIRE(store.DerivePQSeed(256, derived));

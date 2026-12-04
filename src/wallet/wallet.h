@@ -102,9 +102,21 @@ enum WalletFeature
     FEATURE_PQ_DETERMINISTIC = 180701,
     FEATURE_PQ_AUTORECOVERY = 180702,
     FEATURE_PQ_HD_POOL = 180703,
+    FEATURE_PQ_MAINNET_HD_POOL = 180704, // distinct mainnet key derivation domain
 
     FEATURE_LATEST = FEATURE_COMPRPUBKEY // HD is optional, use FEATURE_COMPRPUBKEY as latest version
 };
+
+inline WalletFeature PQPoolWalletFeature(bool mainnet)
+{
+    return mainnet ? FEATURE_PQ_MAINNET_HD_POOL : FEATURE_PQ_HD_POOL;
+}
+
+inline bool IsPQWalletFeatureForNetwork(int version, bool mainnet)
+{
+    return mainnet ? version == FEATURE_PQ_MAINNET_HD_POOL :
+        (version >= FEATURE_PQ_EXPERIMENT && version <= FEATURE_PQ_HD_POOL);
+}
 
 enum OutputType : int
 {

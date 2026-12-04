@@ -89,7 +89,7 @@ bool CWalletDB::WriteCryptedKey(const CPubKey& vchPubKey,
     return true;
 }
 
-bool CWalletDB::WritePQState(const std::vector<uint32_t>& state, const std::vector<PQChildRecord>& children)
+bool CWalletDB::WritePQState(const std::vector<uint32_t>& state, const std::vector<PQChildRecord>& children, bool mainnet)
 {
     if (state.size() != 5 || !batch.TxnBegin()) return false;
     // Hidden test-only fault modes. Only target issuance/refill commits,
@@ -98,7 +98,7 @@ bool CWalletDB::WritePQState(const std::vector<uint32_t>& state, const std::vect
     const std::string fault = Params().MineBlocksOnDemand() &&
         Params().GetConsensus().MLDSA65Height >= 0 && !children.empty() && state[4] == 0
         ? gArgs.GetArg("-regtestpqdbfault", std::string("")) : std::string();
-    if (!WriteMinVersion(FEATURE_PQ_HD_POOL) ||
+    if (!WriteMinVersion(PQPoolWalletFeature(mainnet)) ||
         !WriteIC(std::string("pqstate65v2"), state)) {
         batch.TxnAbort();
         return false;
@@ -617,8 +617,7 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         if (batch.Read((std::string)"minversion", nMinVersion))
         {
             if (nMinVersion > CLIENT_VERSION &&
-                !((nMinVersion == FEATURE_PQ_EXPERIMENT || nMinVersion == FEATURE_PQ_DETERMINISTIC ||
-                   nMinVersion == FEATURE_PQ_AUTORECOVERY || nMinVersion == FEATURE_PQ_HD_POOL) &&
+                !(IsPQWalletFeatureForNetwork(nMinVersion, Params().GetConsensus().MLDSA65Mainnet) &&
                   Params().GetConsensus().MLDSA65Height >= 0))
                 return DB_TOO_NEW;
             pwallet->LoadMinVersion(nMinVersion);
@@ -677,10 +676,7 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
 
     if (!pwallet->ValidPQIndex() ||
         (pwallet->HasPQKeys() && (!pwallet->IsCrypted() ||
-         (pwallet->GetVersion() != FEATURE_PQ_EXPERIMENT &&
-          pwallet->GetVersion() != FEATURE_PQ_DETERMINISTIC &&
-          pwallet->GetVersion() != FEATURE_PQ_AUTORECOVERY &&
-          pwallet->GetVersion() != FEATURE_PQ_HD_POOL) ||
+         !IsPQWalletFeatureForNetwork(pwallet->GetVersion(), Params().GetConsensus().MLDSA65Mainnet) ||
          Params().GetConsensus().MLDSA65Height < 0)))
         return DB_CORRUPT;
 
@@ -732,8 +728,7 @@ DBErrors CWalletDB::FindWalletTx(std::vector<uint256>& vTxHash, std::vector<CWal
         if (batch.Read((std::string)"minversion", nMinVersion))
         {
             if (nMinVersion > CLIENT_VERSION &&
-                !((nMinVersion == FEATURE_PQ_EXPERIMENT || nMinVersion == FEATURE_PQ_DETERMINISTIC ||
-                   nMinVersion == FEATURE_PQ_AUTORECOVERY || nMinVersion == FEATURE_PQ_HD_POOL) &&
+                !(IsPQWalletFeatureForNetwork(nMinVersion, Params().GetConsensus().MLDSA65Mainnet) &&
                   Params().GetConsensus().MLDSA65Height >= 0))
                 return DB_TOO_NEW;
         }
@@ -903,7 +898,8 @@ bool CWalletDB::RecoverKeysOnlyFilter(void *callbackData, CDataStream ssKey, CDa
             int version;
             ssValue >> version;
             return version == FEATURE_PQ_EXPERIMENT || version == FEATURE_PQ_DETERMINISTIC ||
-                   version == FEATURE_PQ_AUTORECOVERY || version == FEATURE_PQ_HD_POOL;
+                   version == FEATURE_PQ_AUTORECOVERY || version == FEATURE_PQ_HD_POOL ||
+                   version == FEATURE_PQ_MAINNET_HD_POOL;
         } catch (...) { return false; }
     }
     if (!IsKeyType(strType) && strType != "hdchain")

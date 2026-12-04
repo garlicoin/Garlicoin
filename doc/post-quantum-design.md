@@ -754,3 +754,34 @@ newer-wallet diagnostic; the original old wallet is restored.
 This covers normal HD BDB wallet migration, not arbitrary corrupt
 wallet salvage, all historical formats, GUI migration, or mainnet
 activation. Tests only; no production source change.
+
+
+## Mainnet preparation (disabled, no activation decision)
+
+Mainnet explicitly sets MLDSA65Height=-1; testnet remains disabled and
+regtest keeps its existing bound opt-in height. There is no mainnet
+height CLI override. Mainnet and regtest signature domains are distinct:
+Garlicoin/PQ/ML-DSA-65/mainnet/v1 versus the unchanged regtest/v1.
+Script flag bit 16 selects PQ verification, bit 17 selects the mainnet
+domain and requires bit 16. The verification cache includes both flags.
+The external consensus API keeps its legacy and regtest masks unchanged
+and adds an explicit mainnet mask; the caller must select rules from the
+chain, not infer activation from a flag. Independent Python digest tests
+and C++ tests verify cross-domain rejection in both directions.
+
+Mainnet deterministic seed and child-tag domains use mainnet/v1 and
+mainnet/v2, respectively; regtest retains its original HMAC domains.
+Mainnet HD PQ wallet format marker 180704 is distinct from research
+180700–180703, which are rejected on mainnet even if activated later.
+The existing legacy wallet format and all client version numbers remain
+unchanged. Native address introspection uses the selected chain HRP;
+mainnet PQ Bech32m remains unavailable while height=-1. No existing
+regtest signature or wallet derivation is reinterpreted.
+
+Before any activation commit: review historical mainnet v1/32 UTXOs
+and witness activation, finalize the domain/format and consensus review,
+measure actual miner readiness and agree a common height with adequate
+lead time. Test the final activated rules and disabled-client upgrade
+on disposable data. The mainnet deployment, actual mainnet wallet
+migration and production security validation are NOT approved or proven
+by this preparation. No change to master or release version.

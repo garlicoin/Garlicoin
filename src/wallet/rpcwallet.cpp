@@ -139,7 +139,7 @@ std::string AccountFromValue(const UniValue& value)
 static void EnsurePQWalletActive(CWallet* wallet, bool unlock)
 {
     if (!IsMLDSA65PaymentActive(chainActive.Tip(), Params().GetConsensus()))
-        throw JSONRPCError(RPC_WALLET_ERROR, "ML-DSA-65 wallet research requires active opt-in regtest");
+        throw JSONRPCError(RPC_WALLET_ERROR, Params().GetConsensus().MLDSA65Mainnet ? "ML-DSA-65 requires confirmed mainnet activation" : "ML-DSA-65 wallet research requires active opt-in regtest");
     if (unlock) {
         if (!wallet->IsCrypted())
             throw JSONRPCError(RPC_WALLET_WRONG_ENC_STATE, "ML-DSA-65 requires an encrypted wallet");
@@ -155,9 +155,11 @@ static UniValue getpqaddressinfo(const JSONRPCRequest& request)
         throw std::runtime_error("getpqaddressinfo address\nExperimental regtest-only address and ownership information; not a balance query.");
     LOCK2(cs_main, wallet->cs_wallet);
     if (Params().GetConsensus().MLDSA65Height < 0)
-        throw JSONRPCError(RPC_WALLET_ERROR, "ML-DSA-65 address research requires opt-in regtest");
-    mldsa65::KeyHash commitment{};
-    if (!pq_address::DecodeRegtest(request.params[0].get_str(), commitment))
+        throw JSONRPCError(RPC_WALLET_ERROR, Params().GetConsensus().MLDSA65Mainnet ? "ML-DSA-65 is disabled on mainnet" : "ML-DSA-65 address research requires opt-in regtest");
+    unsigned version = 0;
+    std::vector<uint8_t> commitment;
+    if (!pq_address::DecodeWitness(Params().Bech32HRP(), request.params[0].get_str(), version, commitment) ||
+        version != 1 || commitment.size() != 32)
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid experimental ML-DSA-65 address");
     uint256 id;
     std::copy(commitment.begin(), commitment.end(), id.begin());
@@ -228,7 +230,8 @@ static UniValue signpqrawtransaction(const JSONRPCRequest& request)
         mldsa65::Key key(nullptr, EVP_PKEY_free);
         mldsa65::PublicKey pub{};
         mldsa65::Signature sig{};
-        const auto digest = MLDSA65SignatureHash(program, unsignedTx, i, coin.out.nValue, &txdata);
+        const auto digest = MLDSA65SignatureHash(program, unsignedTx, i, coin.out.nValue, &txdata,
+                                                 Params().GetConsensus().MLDSA65Mainnet);
         if (!wallet->GetPQKey(id, key) || !mldsa65::ExportPublic(key, pub) ||
             !mldsa65::Sign(key, digest.begin(), digest.size(), sig) ||
             !mldsa65::Verify(pub.data(), pub.size(), digest.begin(), digest.size(), sig.data(), sig.size()))

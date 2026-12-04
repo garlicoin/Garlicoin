@@ -382,36 +382,42 @@ using CipherContext = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_f
 
 // Versioned PRF from the random encryption master, not the passphrase
 // or an EC key. Master is stable across passphrase changes.
-bool CCryptoKeyStore::DerivePQSeed(uint32_t index, CKeyingMaterial& seed) const
+bool CCryptoKeyStore::DerivePQSeed(uint32_t index, CKeyingMaterial& seed, bool mainnet) const
 {
     LOCK(cs_KeyStore);
     ClearKeyingMaterial(seed);
     if (!IsCrypted() || vMasterKey.size() != 32) return false;
-    static const unsigned char domain[] = "Garlicoin/wallet/ML-DSA-65/derive/regtest/v1";
+    static const unsigned char regtestDomain[] = "Garlicoin/wallet/ML-DSA-65/derive/regtest/v1";
+    static const unsigned char mainnetDomain[] = "Garlicoin/wallet/ML-DSA-65/derive/mainnet/v1";
+    const unsigned char* domain = mainnet ? mainnetDomain : regtestDomain;
+    const size_t domainSize = mainnet ? sizeof(mainnetDomain)-1 : sizeof(regtestDomain)-1;
     const unsigned char child[4] = {
         static_cast<unsigned char>(index >> 24), static_cast<unsigned char>(index >> 16),
         static_cast<unsigned char>(index >> 8), static_cast<unsigned char>(index)
     };
     CKeyingMaterial result(32);
     CHMAC_SHA256(vMasterKey.data(), vMasterKey.size())
-        .Write(domain, sizeof(domain)-1).Write(child, sizeof(child)).Finalize(result.data());
+        .Write(domain, domainSize).Write(child, sizeof(child)).Finalize(result.data());
     seed.swap(result);
     return true;
 }
 
 // Authenticate public child metadata cheaply, without regenerating ML-DSA
 // keys on normal unlock. Domain is distinct from seed derivation/wrapping.
-bool CCryptoKeyStore::PQChildTag(uint32_t index, const uint256& id, uint256& tag) const
+bool CCryptoKeyStore::PQChildTag(uint32_t index, const uint256& id, uint256& tag, bool mainnet) const
 {
     LOCK(cs_KeyStore);
     if (!IsCrypted() || vMasterKey.size() != 32) return false;
-    static const unsigned char domain[] = "Garlicoin/wallet/ML-DSA-65/pool-auth/regtest/v2";
+    static const unsigned char regtestDomain[] = "Garlicoin/wallet/ML-DSA-65/pool-auth/regtest/v2";
+    static const unsigned char mainnetDomain[] = "Garlicoin/wallet/ML-DSA-65/pool-auth/mainnet/v2";
+    const unsigned char* domain = mainnet ? mainnetDomain : regtestDomain;
+    const size_t domainSize = mainnet ? sizeof(mainnetDomain)-1 : sizeof(regtestDomain)-1;
     const unsigned char child[4] = {
         static_cast<unsigned char>(index >> 24), static_cast<unsigned char>(index >> 16),
         static_cast<unsigned char>(index >> 8), static_cast<unsigned char>(index)
     };
     CHMAC_SHA256(vMasterKey.data(), vMasterKey.size())
-        .Write(domain, sizeof(domain)-1).Write(child, sizeof(child))
+        .Write(domain, domainSize).Write(child, sizeof(child))
         .Write(id.begin(), id.size()).Finalize(tag.begin());
     return true;
 }
