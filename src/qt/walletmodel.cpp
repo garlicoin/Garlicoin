@@ -216,6 +216,11 @@ WalletModel::SendCoinsReturn WalletModel::prepareTransaction(WalletModelTransact
         {
             return InvalidAddress;
         }
+        if (!isPQPaymentAllowed(rcp.address)) {
+            Q_EMIT message(tr("Send Coins"), tr("ML-DSA-65 payment requires confirmed activation."),
+                         CClientUIInterface::MSG_ERROR);
+            return TransactionCreationFailed;
+        }
         if(rcp.amount <= 0)
         {
             return InvalidAmount;
@@ -697,6 +702,13 @@ bool WalletModel::isWalletEnabled()
 bool WalletModel::hdEnabled() const
 {
     return wallet->IsHDEnabled();
+}
+
+bool WalletModel::isPQPaymentAllowed(const QString& address) const
+{
+    LOCK(cs_main);
+    return IsMLDSA65PaymentAllowed(GetScriptForDestination(DecodeDestination(address.toStdString())),
+                                  chainActive.Tip(), Params().GetConsensus());
 }
 
 bool WalletModel::supportsPQResearch() const

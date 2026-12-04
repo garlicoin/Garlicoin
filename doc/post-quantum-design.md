@@ -586,3 +586,52 @@ an actual shared libbitcoinconsensus and loads its exported C ABI
 via ctypes using independently serialized/signed functional fixtures.
 Native external-library ABI testing on macOS/Windows/ARM and
 comparison with an actual previously released library remain open.
+
+
+## PQ-06 — pre-activation payment safety (local policy)
+
+Keep address decoding, ownership and historical accounting independent
+of height. User-facing payments use IsMLDSA65PaymentActive: the current
+tip itself must have reached the configured PQ height and witness
+enforcement must be active for both that tip and the next block.
+This deliberately waits one block longer than next-block mempool
+admission at the activation boundary. No activation/consensus rule,
+mempool rule, or legacy non-opted-in future-witness behavior changes.
+
+Guard native PQ output construction in createrawtransaction,
+signrawtransaction, combinerawtransaction, wallet send/sendmany,
+fundrawtransaction (including explicit change), fee bump creation
+and local mining. Generic signing/combining of native PQ inputs
+explicitly requires signpqrawtransaction instead. Local
+generatetoaddress checks before entering the mining loop and checks
+each candidate while holding the same chain lock used for its parent.
+Wallet commit rechecks native outputs and wallet-known native inputs
+before retaining the reserved change key, recording or broadcasting a
+transaction, including if walletbroadcast is disabled. A reorg can
+invalidate a previously prepared GUI transaction. Existing receive,
+change and dedicated signing gates share the same activation predicate.
+Qt checks payment preparation and refuses reopening a saved PQ payment
+request while inactive. validateaddress and getpqaddressinfo retain
+identity/ownership on opted-in chains and expose pq_payment_allowed
+plus a warning when false. Generic address validation remains
+syntactic, not a payment safety guarantee.
+
+This is protection against accidental funding by the supported
+client. It is not consensus enforcement of funding restrictions:
+manually constructed blocks may still contain preactivation native
+v1/32 outputs and their spends are not protected by ML-DSA before
+activation. Existing raw relay policy uses next candidate block
+rules; it intentionally still permits a valid signed raw transaction
+at tip height activation-1. External miners, signers and old clients
+must not fund PQ outputs before activation. P2SH wrapping remains
+unsupported; arbitrary scripts that conceal a redeem script cannot
+be identified from the output alone. No mainnet activation.
+
+Integrated tests cover native address decoding/warnings while inactive,
+rejection of receive/change, raw creation/signing/funding, wallet
+send/sendmany and local mining before activation and at the boundary,
+rejection again on rewind, legacy raw creation, active raw creation,
+and actual active PQ coinbase. Existing synthetic block/mempool
+boundary tests retained. Commit-time reorg, Qt interactive flows
+and deeper external miner/old-binary tests remain release validation
+items.

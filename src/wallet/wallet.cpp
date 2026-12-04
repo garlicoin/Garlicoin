@@ -410,9 +410,7 @@ bool CWallet::HavePQKey(const uint256& id) const
 bool CWallet::PQWalletActive() const
 {
     AssertLockHeld(cs_main);
-    const auto& params = Params().GetConsensus();
-    return params.MLDSA65Height >= 0 && chainActive.Tip() &&
-           chainActive.Height() >= params.MLDSA65Height && IsWitnessEnabled(chainActive.Tip(), params);
+    return IsMLDSA65PaymentActive(chainActive.Tip(), Params().GetConsensus());
 }
 
 bool CWallet::NewPQDestination(CTxDestination& dest, bool internal)
@@ -3175,20 +3173,19 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
         }
         {
             std::vector<COutput> vAvailableCoins;
-            AvailableCoins(vAvailableCoins, true, &coin_control);
-            const bool pqExperiment = Params().GetConsensus().MLDSA65Height >= 0;
-            if (pqExperiment && !PQWalletActive()) {
-                for (const auto& recipient : vecSend) {
-                    if (IsMLDSA65Script(recipient.scriptPubKey)) {
-                        strFailReason = "ML-DSA-65 wallet activation required";
-                        return false;
-                    }
-                }
-                if (IsMLDSA65Script(GetScriptForDestination(coin_control.destChange))) {
-                    strFailReason = "ML-DSA-65 wallet activation required";
+            const auto& params = Params().GetConsensus();
+            const bool pqExperiment = params.MLDSA65Height >= 0;
+            for (const auto& recipient : vecSend) {
+                if (!IsMLDSA65PaymentAllowed(recipient.scriptPubKey, chainActive.Tip(), params)) {
+                    strFailReason = "ML-DSA-65 payment requires confirmed activation";
                     return false;
                 }
             }
+            if (!IsMLDSA65PaymentAllowed(GetScriptForDestination(coin_control.destChange), chainActive.Tip(), params)) {
+                strFailReason = "ML-DSA-65 payment requires confirmed activation";
+                return false;
+            }
+            AvailableCoins(vAvailableCoins, true, &coin_control);
 
             // Create change script that will be used if we need change
             // TODO: pass in scriptChange instead of reservekey so
@@ -3542,6 +3539,22 @@ bool CWallet::CommitTransaction(CWalletTx& wtxNew, CReserveKey& reservekey, CCon
 {
     {
         LOCK2(cs_main, cs_wallet);
+        // A GUI confirmation can outlive an activation-boundary reorg.
+        // Fail before keeping change keys, recording a transaction or
+        // broadcasting it (also when walletbroadcast is disabled).
+        const auto& params = Params().GetConsensus();
+        if (params.MLDSA65Height >= 0 && !PQWalletActive()) {
+            for (const auto& out : wtxNew.tx->vout) {
+                if (IsMLDSA65Script(out.scriptPubKey))
+                    return state.Invalid(false, REJECT_NONSTANDARD, "ML-DSA-65 payment requires confirmed activation");
+            }
+            for (const auto& input : wtxNew.tx->vin) {
+                const auto* prev = GetWalletTx(input.prevout.hash);
+                if (prev && input.prevout.n < prev->tx->vout.size() &&
+                    IsMLDSA65Script(prev->tx->vout[input.prevout.n].scriptPubKey))
+                    return state.Invalid(false, REJECT_NONSTANDARD, "ML-DSA-65 payment requires confirmed activation");
+            }
+        }
         LogPrintf("CommitTransaction:\n%s", wtxNew.tx->ToString());
         {
             // Take key pair from key pool so it won't be used again

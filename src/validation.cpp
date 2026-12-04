@@ -442,6 +442,23 @@ static bool MLDSA65ActiveForNextBlock(const CBlockIndex* tip, const Consensus::P
            tip->nHeight >= params.MLDSA65Height - 1 && IsWitnessEnabled(tip, params);
 }
 
+bool IsMLDSA65PaymentActive(const CBlockIndex* tip, const Consensus::Params& params)
+{
+    AssertLockHeld(cs_main);
+    return tip && params.MLDSA65Height >= 0 &&
+           tip->nHeight >= params.MLDSA65Height &&
+           IsWitnessEnabled(tip->pprev, params) && IsWitnessEnabled(tip, params);
+}
+
+bool IsMLDSA65PaymentAllowed(const CScript& script, const CBlockIndex* tip, const Consensus::Params& params)
+{
+    AssertLockHeld(cs_main);
+    // Non-opted-in chains keep the existing future-witness semantics.
+    // The experimental Bech32m address is not decoded on those chains.
+    return params.MLDSA65Height < 0 || !IsMLDSA65Script(script) ||
+           IsMLDSA65PaymentActive(tip, params);
+}
+
 static bool IsNativeMLDSA65Program(const CScript& script)
 {
     int version;

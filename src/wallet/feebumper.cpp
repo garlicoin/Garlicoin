@@ -88,6 +88,12 @@ Result CreateTransaction(const CWallet* wallet, const uint256& txid, const CCoin
         return Result::INVALID_ADDRESS_OR_KEY;
     }
     const CWalletTx& wtx = it->second;
+    for (const auto& out : wtx.tx->vout) {
+        if (!IsMLDSA65PaymentAllowed(out.scriptPubKey, chainActive.Tip(), Params().GetConsensus())) {
+            errors.push_back("ML-DSA-65 payment requires confirmed activation");
+            return Result::WALLET_ERROR;
+        }
+    }
     for (const auto& input : wtx.tx->vin) {
         const auto* prev = wallet->GetWalletTx(input.prevout.hash);
         if (prev && input.prevout.n < prev->tx->vout.size() &&

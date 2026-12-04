@@ -178,6 +178,11 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
 void ReceiveCoinsDialog::on_recentRequestsView_doubleClicked(const QModelIndex &index)
 {
     const RecentRequestsTableModel *submodel = model->getRecentRequestsTableModel();
+    if (!model->isPQPaymentAllowed(submodel->entry(index.row()).recipient.address)) {
+        QMessageBox::warning(this, tr("Experimental ML-DSA-65"),
+            tr("ML-DSA-65 payment requires confirmed activation. Do not request payments to this address yet."));
+        return;
+    }
     ReceiveRequestDialog *dialog = new ReceiveRequestDialog(this);
     dialog->setModel(model->getOptionsModel());
     dialog->setInfo(submodel->entry(index.row()).recipient);

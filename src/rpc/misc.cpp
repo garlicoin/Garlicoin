@@ -5,6 +5,8 @@
 
 #include <base58.h>
 #include <chain.h>
+#include <chainparams.h>
+#include <script/standard.h>
 #include <clientversion.h>
 #include <core_io.h>
 #include <crypto/ripemd160.h>
@@ -214,6 +216,12 @@ UniValue validateaddress(const JSONRPCRequest& request)
 
         CScript scriptPubKey = GetScriptForDestination(dest);
         ret.push_back(Pair("scriptPubKey", HexStr(scriptPubKey.begin(), scriptPubKey.end())));
+        if (Params().GetConsensus().MLDSA65Height >= 0 && IsMLDSA65Script(scriptPubKey)) {
+            const bool active = IsMLDSA65PaymentActive(chainActive.Tip(), Params().GetConsensus());
+            ret.push_back(Pair("pq_payment_allowed", active));
+            if (!active)
+                ret.push_back(Pair("pq_warning", "ML-DSA-65 payment requires confirmed activation; do not send funds or request payments yet."));
+        }
 
 #ifdef ENABLE_WALLET
         isminetype mine = pwallet ? IsMine(*pwallet, dest) : ISMINE_NO;

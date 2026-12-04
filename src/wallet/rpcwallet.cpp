@@ -138,10 +138,7 @@ std::string AccountFromValue(const UniValue& value)
 // Explicit raw-signing and address introspection research interface.
 static void EnsurePQWalletActive(CWallet* wallet, bool unlock)
 {
-    const auto& params = Params().GetConsensus();
-    if (params.MLDSA65Height < 0 || !chainActive.Tip() ||
-        chainActive.Height() < params.MLDSA65Height ||
-        !IsWitnessEnabled(chainActive.Tip(), params))
+    if (!IsMLDSA65PaymentActive(chainActive.Tip(), Params().GetConsensus()))
         throw JSONRPCError(RPC_WALLET_ERROR, "ML-DSA-65 wallet research requires active opt-in regtest");
     if (unlock) {
         if (!wallet->IsCrypted())
@@ -157,7 +154,8 @@ static UniValue getpqaddressinfo(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() != 1)
         throw std::runtime_error("getpqaddressinfo address\nExperimental regtest-only address and ownership information; not a balance query.");
     LOCK2(cs_main, wallet->cs_wallet);
-    EnsurePQWalletActive(wallet, false);
+    if (Params().GetConsensus().MLDSA65Height < 0)
+        throw JSONRPCError(RPC_WALLET_ERROR, "ML-DSA-65 address research requires opt-in regtest");
     mldsa65::KeyHash commitment{};
     if (!pq_address::DecodeRegtest(request.params[0].get_str(), commitment))
         throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid experimental ML-DSA-65 address");
@@ -168,6 +166,10 @@ static UniValue getpqaddressinfo(const JSONRPCRequest& request)
     out.pushKV("scriptPubKey", HexStr(script.begin(), script.end()));
     out.pushKV("known", wallet->HavePQKey(id));
     out.pushKV("experimental", true);
+    const bool active = IsMLDSA65PaymentActive(chainActive.Tip(), Params().GetConsensus());
+    out.pushKV("pq_payment_allowed", active);
+    if (!active)
+        out.pushKV("pq_warning", "ML-DSA-65 payment requires confirmed activation; do not request payments yet.");
     return out;
 }
 
@@ -529,6 +531,8 @@ UniValue getaddressesbyaccount(const JSONRPCRequest& request)
 
 static void SendMoney(CWallet * const pwallet, const CTxDestination &address, CAmount nValue, bool fSubtractFeeFromAmount, CWalletTx& wtxNew, const CCoinControl& coin_control)
 {
+    if (!IsMLDSA65PaymentAllowed(GetScriptForDestination(address), chainActive.Tip(), Params().GetConsensus()))
+        throw JSONRPCError(RPC_WALLET_ERROR, "ML-DSA-65 payment requires confirmed activation");
     CAmount curBalance = pwallet->GetBalance();
 
     // Check amount
@@ -1247,6 +1251,8 @@ UniValue sendmany(const JSONRPCRequest& request)
         destinations.insert(dest);
 
         CScript scriptPubKey = GetScriptForDestination(dest);
+        if (!IsMLDSA65PaymentAllowed(scriptPubKey, chainActive.Tip(), Params().GetConsensus()))
+            throw JSONRPCError(RPC_WALLET_ERROR, "ML-DSA-65 payment requires confirmed activation");
         CAmount nAmount = AmountFromValue(sendTo[name_]);
         if (nAmount <= 0)
             throw JSONRPCError(RPC_TYPE_ERROR, "Invalid amount for send");

@@ -18,6 +18,7 @@ from test_framework.authproxy import JSONRPCException
 from test_framework.blocktools import create_block, create_coinbase, create_transaction, add_witness_commitment
 from test_framework.messages import COIN, CBlockHeader, CTxInWitness, hash256, ser_string, uint256_from_compact
 from test_framework.script import CScript, OP_1, OP_TRUE
+from test_framework.segwit_addr import CHARSET, bech32_hrp_expand, bech32_polymod, convertbits
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error, connect_nodes, sync_blocks, wait_until
 
@@ -205,7 +206,35 @@ class MLDSA65Regtest(BitcoinTestFramework):
 
         pub = fixture("--regtest-pubkey")
         assert_equal(len(pub), 1952)
-        script = CScript([OP_1, hashlib.sha256(pub).digest()])
+        commitment = hashlib.sha256(pub).digest()
+        script = CScript([OP_1, commitment])
+        # Independently encode the public fixture using Bech32m.
+        data = [1] + convertbits(commitment, 8, 5)
+        check = bech32_polymod(bech32_hrp_expand("rgrlc") + data + [0] * 6) ^ 0x2bc830a3
+        pq_address = "rgrlc1" + "".join(CHARSET[d] for d in data + [(check >> (5 * (5 - i))) & 31 for i in range(6)])
+        legacy_payee = activated.getnewaddress("", "legacy")
+        reason = "ML-DSA-65 payment requires confirmed activation"
+
+        def check_payment_guard():
+            tip = activated.getbestblockhash()
+            info = activated.validateaddress(pq_address)
+            assert_equal(info["isvalid"], True)
+            assert_equal(info["pq_payment_allowed"], False)
+            assert "pq_warning" in info
+            assert_equal(activated.getpqaddressinfo(pq_address)["pq_payment_allowed"], False)
+            assert_equal(legacy.validateaddress(pq_address)["isvalid"], False)
+            assert_raises_rpc_error(-8, reason, activated.generatetoaddress, 1, pq_address)
+            assert_raises_rpc_error(-8, reason, activated.createrawtransaction, [], {pq_address: 1})
+            assert_raises_rpc_error(-4, reason, activated.sendtoaddress, pq_address, 1)
+            assert_raises_rpc_error(-4, reason, activated.sendmany, "", {pq_address: 1})
+            assert_raises_rpc_error(-4, "active opt-in regtest", activated.getnewaddress, "", "mldsa65")
+            assert_raises_rpc_error(-4, "active opt-in regtest", activated.getrawchangeaddress, "mldsa65")
+            assert_equal(activated.getbestblockhash(), tip)
+            # Ordinary construction and address validation are unaffected.
+            assert activated.createrawtransaction([], {legacy_payee: 1})
+            assert activated.validateaddress(legacy_payee)["isvalid"]
+
+        check_payment_guard()
         # Keep the entire synthetic chain in the past, with enough spacing
         # to limit unnecessary DGW difficulty increases.
         clock = int(time.time()) - (HEIGHT + 10) * BLOCK_SPACING
@@ -254,6 +283,8 @@ class MLDSA65Regtest(BitcoinTestFramework):
         funding = create_transaction(first, 0, b"", 24 * COIN, script)
         funding.vout.append(copy.deepcopy(funding.vout[0]))
         funding.rehash()
+        assert_raises_rpc_error(-4, reason, activated.fundrawtransaction, funding.serialize().hex())
+        assert_raises_rpc_error(-8, reason, activated.signrawtransaction, funding.serialize().hex())
         # Raw funding before activation is rejected by policy, not consensus.
         assert_raises_rpc_error(-26, "pq-premature", activated.sendrawtransaction,
                                 funding.serialize_with_witness().hex(), True)
@@ -285,6 +316,9 @@ class MLDSA65Regtest(BitcoinTestFramework):
         pre = block(before_boundary, HEIGHT - 1, [spend(0, False)])
         accept(activated, pre)
         accept(legacy, pre)
+        # Even when the next block enforces PQ, user-facing funding waits
+        # until the activation block is in the active chain.
+        check_payment_guard()
         unsigned = block(pre.hash, HEIGHT, [spend(1, False)], 1)
         reject(activated, unsigned)
         accept(legacy, unsigned)
@@ -303,6 +337,9 @@ class MLDSA65Regtest(BitcoinTestFramework):
         valid = block(pre.hash, HEIGHT, [valid_tx], 4)
         accept(activated, valid)
         accept(legacy, valid)
+        assert_equal(activated.validateaddress(pq_address)["pq_payment_allowed"], True)
+        assert_equal(activated.getpqaddressinfo(pq_address)["pq_payment_allowed"], True)
+        assert activated.createrawtransaction([], {pq_address: 1})
 
         # The third node has not seen this block or transaction before.
         # Inject a local verification failure on a valid block with the
@@ -392,6 +429,7 @@ class MLDSA65Regtest(BitcoinTestFramework):
         # Disconnecting block 105 must resurrect it, including correct cost.
         valid_tx.rehash()
         activated.invalidateblock(valid.hash)
+        check_payment_guard()
         assert_equal(activated.getrawmempool(), [valid_tx.hash])
         child = create_transaction(valid_tx, 0, b"", 22 * COIN, CScript([OP_TRUE]))
         child.rehash()
@@ -634,6 +672,15 @@ class MLDSA65Regtest(BitcoinTestFramework):
         mined = activated.generatetoaddress(1, legacy_address, 1000000)
         assert recovered_spend in activated.getblock(mined[0])["tx"]
         self.log.info("ML-DSA-65 automatic pre-PQ backup recovery, large gap, locked late receive, pool backup restore and spend passed")
+
+        # Once the chain is active, local mining to a native PQ address is
+        # allowed. Verify the actual coinbase output, not merely the RPC.
+        mined = activated.generatetoaddress(1, next_address, 1000000)
+        coinbase = activated.getblock(mined[0])["tx"][0]
+        tx = activated.getrawtransaction(coinbase, True, mined[0])
+        assert_equal(tx["vout"][0]["scriptPubKey"]["hex"],
+                     activated.getpqaddressinfo(next_address)["scriptPubKey"])
+        self.log.info("PQ-06 pre-activation and rewind payment guards, legacy compatibility, active coinbase passed")
 
 if __name__ == "__main__":
     MLDSA65Regtest().main()

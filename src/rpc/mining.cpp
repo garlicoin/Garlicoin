@@ -118,7 +118,15 @@ UniValue generateBlocks(std::shared_ptr<CReserveScript> coinbaseScript, int nGen
     UniValue blockHashes(UniValue::VARR);
     while (nHeight < nHeightEnd)
     {
-        std::unique_ptr<CBlockTemplate> pblocktemplate(BlockAssembler(Params()).CreateNewBlock(coinbaseScript->reserveScript));
+        std::unique_ptr<CBlockTemplate> pblocktemplate;
+        {
+            // Check every candidate under the same chain lock used to
+            // select its parent, including after a concurrent reorg.
+            LOCK(cs_main);
+            if (!IsMLDSA65PaymentAllowed(coinbaseScript->reserveScript, chainActive.Tip(), Params().GetConsensus()))
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "ML-DSA-65 payment requires confirmed activation");
+            pblocktemplate = BlockAssembler(Params()).CreateNewBlock(coinbaseScript->reserveScript);
+        }
         if (!pblocktemplate.get())
             throw JSONRPCError(RPC_INTERNAL_ERROR, "Couldn't create new block");
         CBlock *pblock = &pblocktemplate->block;
@@ -181,6 +189,11 @@ UniValue generatetoaddress(const JSONRPCRequest& request)
 
     std::shared_ptr<CReserveScript> coinbaseScript = std::make_shared<CReserveScript>();
     coinbaseScript->reserveScript = GetScriptForDestination(destination);
+    {
+        LOCK(cs_main);
+        if (!IsMLDSA65PaymentAllowed(coinbaseScript->reserveScript, chainActive.Tip(), Params().GetConsensus()))
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "ML-DSA-65 payment requires confirmed activation");
+    }
 
     return generateBlocks(coinbaseScript, nGenerate, nMaxTries, false);
 }

@@ -421,6 +421,11 @@ bool TestBlockValidity(CValidationState& state, const CChainParams& chainparams,
 /** Check whether witness commitments are required for block. */
 bool IsWitnessEnabled(const CBlockIndex* pindexPrev, const Consensus::Params& params);
 
+// Conservative user-facing rule: the current tip must itself be protected
+// by PQ, not merely the next candidate block. Requires cs_main.
+bool IsMLDSA65PaymentActive(const CBlockIndex* tip, const Consensus::Params& params);
+bool IsMLDSA65PaymentAllowed(const CScript& script, const CBlockIndex* tip, const Consensus::Params& params);
+
 /** When there are blocks in the active chain with missing data, rewind the chainstate and remove them from the block index */
 bool RewindBlockIndex(const CChainParams& params);
 
