@@ -16,30 +16,68 @@ concurrency:
 
 jobs:
   mldsa65:
-    name: ML-DSA-65 / ${{ matrix.host }}
+    name: ML-DSA-65 / ${{ matrix.label }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 100
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-22.04
+            label: linux-x86_64
             host: x86_64-unknown-linux-gnu
           - runner: ubuntu-22.04-arm
+            label: linux-arm64
             host: aarch64-unknown-linux-gnu
+          - runner: macos-15-intel
+            label: macos-intel
+            host: native
+            min_os: '10.13'
+          - runner: macos-15
+            label: macos-arm64
+            host: native
+            min_os: '11.0'
+          - runner: ubuntu-22.04
+            label: windows-cross-build
+            host: x86_64-w64-mingw32
     env:
       HOST: ${{ matrix.host }}
-      ACVP_REV: 65370b861b96efd30dfe0daae607bde26a78a5c8
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.min_os }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
           persist-credentials: false
 
-      - name: Install build tools
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends autoconf automake autotools-dev bsdmainutils build-essential ca-certificates ccache curl git libtool pkg-config python3
+
+      - name: Install Windows cross tools
+        if: matrix.label == 'windows-cross-build'
+        run: |
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64 mingw-w64-tools
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          brew install autoconf automake libtool pkg-config make
+          test -d /Applications/Xcode_16.app/Contents/Developer
+          export DEVELOPER_DIR=/Applications/Xcode_16.app/Contents/Developer
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+          echo "OSX_SDK_VERSION=$(xcrun --sdk macosx --show-sdk-version)" >> "$GITHUB_ENV"
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 15.0
+          host="$(depends/config.guess)"
+          case "${{ matrix.label }}:$host" in macos-intel:x86_64-apple-darwin*|macos-arm64:aarch64-apple-darwin*) ;; *) exit 1;; esac
+          echo "HOST=$host" >> "$GITHUB_ENV"
 
       - name: Cache pinned depends
         uses: actions/cache@v4
@@ -47,28 +85,87 @@ jobs:
           path: |
             depends/built
             depends/sources
-          key: garlicoin-depends-headless-${{ runner.os }}-${{ env.HOST }}-${{ hashFiles('depends/**') }}
+          key: pq-depends-v2-${{ matrix.label }}-${{ hashFiles('depends/**') }}
 
-      - name: Build Garlicoin's pinned dependencies
+      - name: Build Garlicoin's pinned dependencies (Linux / Windows)
+        if: runner.os == 'Linux'
         run: make -j2 -C depends HOST="$HOST" NO_QT=1 NO_WALLET=1 NO_UPNP=1
 
+      - name: Build Garlicoin's pinned dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          gmake -j3 -C depends HOST="$HOST" NO_QT=1 NO_WALLET=1 NO_UPNP=1 \
+            OSX_MIN_VERSION="$MACOSX_DEPLOYMENT_TARGET" OSX_SDK_VERSION="$OSX_SDK_VERSION" OSX_SDK="$SDKROOT" \
+            darwin_CXX="$(xcrun -f clang++) -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET -stdlib=libc++ -Wno-error=enum-constexpr-conversion" \
+            HOST_ID_SALT=native-xcode16-enum-compat darwin_native_packages=
+
+      - name: Prepare pinned NIST ACVP vectors
+        run: bash test/pq/fetch_vectors.sh pq-fixtures
+
       - name: Compile isolated ML-DSA research executable
+        shell: bash
         run: |
           set -euo pipefail
           prefix="$PWD/depends/$HOST"
           test -f "$prefix/lib/libcrypto.a"
           grep -q 'OpenSSL 3.5.9' "$prefix/include/openssl/opensslv.h"
-          c++ -std=c++11 -O2 -Wall -Wextra -Werror -I src -I "$prefix/include" \
-            src/crypto/mldsa.cpp src/test/mldsa_tests.cpp "$prefix/lib/libcrypto.a" \
-            -pthread -ldl -o /tmp/grlc-mldsa-tests
+          mkdir -p pq-bin
+          args=(-std=c++11 -O2 -Wall -Wextra -Werror -I src -I "$prefix/include" src/crypto/mldsa.cpp src/test/mldsa_tests.cpp "$prefix/lib/libcrypto.a")
+          case "${{ matrix.label }}" in
+            windows-cross-build)
+              x86_64-w64-mingw32-g++ "${args[@]}" -static -lws2_32 -lgdi32 -lcrypt32 -lbcrypt -ladvapi32 -luser32 -o pq-bin/mldsa-tests.exe
+              ;;
+            macos-*)
+              xcrun clang++ "${args[@]}" -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" -pthread -o pq-bin/mldsa-tests
+              ;;
+            *)
+              c++ "${args[@]}" -pthread -ldl -o pq-bin/mldsa-tests
+              ;;
+          esac
 
-      - name: Prepare pinned NIST ACVP key generation vectors
+      - name: Run NIST KATs and negative tests natively
+        if: matrix.label != 'windows-cross-build'
+        run: pq-bin/mldsa-tests pq-fixtures/keygen.txt pq-fixtures/siggen.txt pq-fixtures/sigver.txt
+
+      - name: ASan / UBSan research wrapper and tests
+        if: matrix.label == 'linux-x86_64'
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set -euo pipefail
-          curl --fail --location --retry 3 \
-            "https://raw.githubusercontent.com/usnistgov/ACVP-Server/$ACVP_REV/gen-val/json-files/ML-DSA-keyGen-FIPS204/internalProjection.json" \
-            -o /tmp/grlc-acvp-keygen.json
-          python3 test/pq/prepare_keygen_vectors.py /tmp/grlc-acvp-keygen.json /tmp/grlc-keygen.txt
+          prefix="$PWD/depends/$HOST"
+          c++ -std=c++11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer -fsanitize=address,undefined \
+            -I src -I "$prefix/include" src/crypto/mldsa.cpp src/test/mldsa_tests.cpp "$prefix/lib/libcrypto.a" \
+            -pthread -ldl -o pq-bin/mldsa-sanitized
+          pq-bin/mldsa-sanitized pq-fixtures/keygen.txt pq-fixtures/siggen.txt pq-fixtures/sigver.txt
 
-      - name: Run cryptographic smoke tests and NIST key generation KATs
-        run: /tmp/grlc-mldsa-tests /tmp/grlc-keygen.txt
+      - name: Upload Windows test executable and public fixtures
+        if: matrix.label == 'windows-cross-build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pq-windows-native-fixture
+          path: |
+            pq-bin/mldsa-tests.exe
+            pq-fixtures/*.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  windows-native:
+    name: ML-DSA-65 / Windows x86_64 native runtime
+    needs: mldsa65
+    if: ${{ always() && !cancelled() }}
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Download exact-run Windows test executable
+        uses: actions/download-artifact@v4
+        with:
+          name: pq-windows-native-fixture
+          path: pq-runtime
+      - name: Run Windows-native tests
+        shell: pwsh
+        run: |
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Expected native Windows x86_64' }
+          & .\pq-runtime\pq-bin\mldsa-tests.exe .\pq-runtime\pq-fixtures\keygen.txt .\pq-runtime\pq-fixtures\siggen.txt .\pq-runtime\pq-fixtures\sigver.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

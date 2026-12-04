@@ -54,3 +54,21 @@ consensus behavior is modified by this first increment.
 - https://docs.openssl.org/3.5/man7/EVP_SIGNATURE-ML-DSA/
 - https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki
 - https://github.com/bitcoin/bips/blob/master/bip-0350.mediawiki
+
+## Second increment — expanded validation
+
+The initial Linux x86_64 and ARM64 run 47309556297 passed. This increment
+adds deterministic external pure ML-DSA-65 sigGen KATs and positive/negative
+sigVer cases from the pinned NIST ACVP-Server revision
+c719d09ba78c58c8a2083f0967c23fafb2e088bc. Test-only EVP operations support
+the ACVP context and deterministic signing without exposing either in the
+research wrapper. Randomized wrapper signatures are also checked via the
+alternate EVP message interface; this is not an independent implementation.
+Systematic malformed input tests and Linux ASan/UBSan cover the wrapper
+and test code (the pinned libcrypto archive itself is not instrumented).
+
+CI now attempts Linux x86_64/ARM64, macOS Intel/ARM64 native builds and
+Windows cross-build with native execution of the same-run executable.
+All use the pinned depends libcrypto. Results must be checked before the
+next stage. This is not a FIPS certification, full fuzz campaign,
+independent security audit or Core/consensus validation. No mainnet changes.

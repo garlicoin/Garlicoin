@@ -4,6 +4,8 @@
 #include "crypto/mldsa.h"
 #include <openssl/core_names.h>
 #include <openssl/crypto.h>
+#include <openssl/params.h>
+#include <vector>
 #include <array>
 #include <cstdlib>
 #include <fstream>
@@ -114,10 +116,156 @@ static void KeygenKats(const char* path)
     std::cout << "PASS: " << count << " NIST ACVP ML-DSA-65 key generation vectors\n";
 }
 
+// ACVP fixtures contain public synthetic test keys only. Deterministic
+// signing and expanded private-key import are deliberately test-only.
+using Bytes = std::vector<unsigned char>;
+using PkeyCtx = std::unique_ptr<EVP_PKEY_CTX, decltype(&EVP_PKEY_CTX_free)>;
+using SigAlg = std::unique_ptr<EVP_SIGNATURE, decltype(&EVP_SIGNATURE_free)>;
+
+static Bytes VariableHex(const std::string& str)
+{
+    if (str == "-") return {};
+    Require(str.size() % 2 == 0, "even hex length");
+    Bytes out(str.size()/2);
+    for (std::size_t i = 0; i < out.size(); ++i)
+        out[i] = (Nibble(str[2*i]) << 4) | Nibble(str[2*i+1]);
+    return out;
+}
+
+static unsigned char* Data(Bytes& bytes)
+{
+    static unsigned char empty = 0;
+    return bytes.empty() ? &empty : bytes.data();
+}
+
+static Key FixtureKey(Bytes& pub, Bytes* priv)
+{
+    Key result(nullptr, EVP_PKEY_free);
+    if (pub.size() != PUBLIC_KEY_SIZE) return result;
+    PkeyCtx ctx(EVP_PKEY_CTX_new_from_name(nullptr, "ML-DSA-65", "provider=default"), EVP_PKEY_CTX_free);
+    Require(bool(ctx) && EVP_PKEY_fromdata_init(ctx.get()) == 1, "fixture key init");
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PUB_KEY, Data(pub), pub.size()),
+        priv ? OSSL_PARAM_construct_octet_string(OSSL_PKEY_PARAM_PRIV_KEY, Data(*priv), priv->size())
+             : OSSL_PARAM_construct_end(),
+        OSSL_PARAM_construct_end()
+    };
+    EVP_PKEY* raw = nullptr;
+    const int ok = EVP_PKEY_fromdata(ctx.get(), &raw, priv ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY, params);
+    result.reset(raw);
+    if (ok != 1) result.reset();
+    return result;
+}
+
+static bool VerifyFixture(Bytes& pub, Bytes& msg, Bytes& context, Bytes& sig)
+{
+    if (pub.size() != PUBLIC_KEY_SIZE || sig.size() != SIGNATURE_SIZE || context.size() > 255) return false;
+    Key key = FixtureKey(pub, nullptr);
+    if (!key) return false;
+    PkeyCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr, key.get(), "provider=default"), EVP_PKEY_CTX_free);
+    SigAlg alg(EVP_SIGNATURE_fetch(nullptr, "ML-DSA-65", "provider=default"), EVP_SIGNATURE_free);
+    Require(bool(ctx) && bool(alg), "verification context");
+    OSSL_PARAM params[] = {
+        OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING, Data(context), context.size()),
+        OSSL_PARAM_construct_end()
+    };
+    Require(EVP_PKEY_verify_message_init(ctx.get(), alg.get(), params) == 1, "verification init");
+    return EVP_PKEY_verify(ctx.get(), Data(sig), sig.size(), Data(msg), msg.size()) == 1;
+}
+
+static void SignatureKats(const char* gen_path, const char* ver_path)
+{
+    std::ifstream gen(gen_path), ver(ver_path);
+    Require(bool(gen) && bool(ver), "open signature fixtures");
+    std::string id, pk, sk, message, context, signature;
+    unsigned generated = 0, positive = 0, negative = 0, empty_context = 0;
+    while (gen >> id) {
+        Require(bool(gen >> pk >> sk >> message >> context >> signature), "complete sigGen fixture");
+        auto pub = VariableHex(pk), priv = VariableHex(sk), msg = VariableHex(message);
+        auto domain = VariableHex(context), expected = VariableHex(signature);
+        Require(priv.size() == 4032 && expected.size() == SIGNATURE_SIZE && domain.size() <= 255, "sigGen lengths");
+        Key key = FixtureKey(pub, &priv);
+        OPENSSL_cleanse(priv.data(), priv.size());
+        Require(bool(key), "expanded fixture key import");
+        PkeyCtx ctx(EVP_PKEY_CTX_new_from_pkey(nullptr, key.get(), "provider=default"), EVP_PKEY_CTX_free);
+        SigAlg alg(EVP_SIGNATURE_fetch(nullptr, "ML-DSA-65", "provider=default"), EVP_SIGNATURE_free);
+        int deterministic = 1;
+        OSSL_PARAM params[] = {
+            OSSL_PARAM_construct_octet_string(OSSL_SIGNATURE_PARAM_CONTEXT_STRING, Data(domain), domain.size()),
+            OSSL_PARAM_construct_int(OSSL_SIGNATURE_PARAM_DETERMINISTIC, &deterministic),
+            OSSL_PARAM_construct_end()
+        };
+        Require(bool(ctx) && bool(alg) && EVP_PKEY_sign_message_init(ctx.get(), alg.get(), params) == 1, "deterministic test init");
+        Bytes actual(SIGNATURE_SIZE);
+        std::size_t len = actual.size();
+        Require(EVP_PKEY_sign(ctx.get(), actual.data(), &len, Data(msg), msg.size()) == 1 &&
+                len == actual.size() && actual == expected, "NIST deterministic signature");
+        Require(VerifyFixture(pub, msg, domain, expected), "NIST signature verifies");
+        if (domain.empty()) {
+            Require(Verify(pub.data(), pub.size(), Data(msg), msg.size(), expected.data(), expected.size()),
+                    "wrapper verifies external empty-context signature");
+            ++empty_context;
+        }
+        // Exercise the production-style randomized wrapper with independent
+        // NIST key material. The fixture verifier uses a different EVP path.
+        Signature randomized{};
+        Bytes empty;
+        Require(Sign(key, Data(msg), msg.size(), randomized), "wrapper signs NIST key");
+        Bytes rand_sig(randomized.begin(), randomized.end());
+        Require(VerifyFixture(pub, msg, empty, rand_sig), "external EVP path verifies wrapper signature");
+        ++generated;
+    }
+    Require(gen.eof() && generated > 0, "nonempty sigGen");
+    unsigned passed;
+    while (ver >> id) {
+        Require(bool(ver >> passed >> pk >> message >> context >> signature) && passed <= 1, "complete sigVer fixture");
+        auto pub = VariableHex(pk), msg = VariableHex(message), domain = VariableHex(context), sig = VariableHex(signature);
+        const bool ok = VerifyFixture(pub, msg, domain, sig);
+        if (ok != bool(passed)) std::cerr << "sigVer tcId=" << id << '\n';
+        Require(ok == bool(passed), "NIST sigVer expected result");
+        if (domain.empty()) {
+            Require(Verify(Data(pub), pub.size(), Data(msg), msg.size(), Data(sig), sig.size()) == bool(passed),
+                    "wrapper sigVer empty context");
+            ++empty_context;
+        }
+        if (passed) ++positive; else ++negative;
+    }
+    Require(ver.eof() && positive && negative, "positive and negative sigVer cases");
+    std::cout << "PASS: " << generated << " deterministic sigGen; " << positive
+              << " positive and " << negative << " negative sigVer; "
+              << empty_context << " external empty-context wrapper cases\n";
+}
+
+static void MalformedInputs()
+{
+    Key key = Generate();
+    PublicKey pub{};
+    Signature sig{};
+    Bytes message(32, 7);
+    Require(bool(key) && ExportPublic(key, pub) && Sign(key, Data(message), message.size(), sig), "malformed fixture");
+    // Deterministic bit flips across signature regions, including hint encoding.
+    for (std::size_t i = 0; i < sig.size(); i += 29) {
+        auto changed = sig;
+        changed[i] ^= 0x80;
+        Require(!Verify(pub.data(), pub.size(), Data(message), message.size(), changed.data(), changed.size()),
+                "mutated signature");
+    }
+    for (std::size_t i = 0; i < pub.size(); i += 43) {
+        auto changed = pub;
+        changed[i] ^= 1;
+        Require(!Verify(changed.data(), changed.size(), Data(message), message.size(), sig.data(), sig.size()),
+                "mutated public key");
+    }
+    Require(!Verify(pub.data(), pub.size(), nullptr, message.size(), sig.data(), sig.size()), "null message");
+    std::cout << "PASS: systematic malformed input tests\n";
+}
+
 int main(int argc, char** argv)
 {
-    Require(argc == 2, "usage: mldsa_tests NIST_KEYGEN_FIXTURE");
+    Require(argc == 4, "usage: mldsa_tests KEYGEN SIGGEN SIGVER");
     Smoke();
     KeygenKats(argv[1]);
+    SignatureKats(argv[2], argv[3]);
+    MalformedInputs();
     return 0;
 }
