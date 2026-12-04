@@ -5,6 +5,7 @@
 import copy
 import hashlib
 import os
+import shutil
 import struct
 import subprocess
 import time
@@ -255,6 +256,64 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert_equal(activated.getrawmempool(), [])
         assert_equal(peer.getrawmempool(), [])
         self.log.info("ML-DSA-65 mempool admission, reorg eviction, P2P relay, sigop accounting and native mining passed")
+
+        # Explicit wallet research RPCs. Normal destinations remain unchanged;
+        # use scriptPubKey for synthetic funding, not the normal address decoder.
+        assert_raises_rpc_error(-4, "active opt-in regtest", legacy.getnewaddress, "", "mldsa65")
+        assert_raises_rpc_error(-15, "encrypted wallet", activated.getnewaddress, "", "mldsa65")
+        legacy_address = activated.getnewaddress("", "legacy")
+        passphrase = "synthetic-regtest-wallet-only"
+        activated.node_encrypt_wallet(passphrase)
+        self.start_node(0)
+        assert_raises_rpc_error(-13, "walletpassphrase", activated.getnewaddress, "", "mldsa65")
+        activated.walletpassphrase(passphrase, 600)
+        address = activated.getnewaddress("", "mldsa65")
+        assert address.startswith("rgrlc1p")
+        assert_equal(activated.getpqaddressinfo(address)["known"], True)
+        scriptpq = bytes.fromhex(activated.getpqaddressinfo(address)["scriptPubKey"])
+        assert_equal(len(scriptpq), 34)
+        assert_equal(activated.getwalletinfo()["walletversion"], 180700)
+        assert_raises_rpc_error(-4, "backupwallet", activated.dumpwallet,
+                                os.path.join(self.options.tmpdir, "unsupported-pq-dump.txt"))
+        assert activated.validateaddress(legacy_address)["isvalid"]
+        fundingpq = create_transaction(candidate, 0, b"", 22 * COIN, CScript(scriptpq))
+        fundingpq.rehash()
+        assert_equal(activated.sendrawtransaction(fundingpq.serialize_with_witness().hex(), True), fundingpq.hash)
+        assert_equal(len(activated.generatetoaddress(1, legacy_address, 1000000)), 1)
+        unsignedpq = create_transaction(fundingpq, 0, b"", 21 * COIN, CScript([OP_TRUE]))
+        raw = unsignedpq.serialize().hex()
+        assert_equal(activated.signpqrawtransaction(raw)["complete"], True)
+        activated.walletlock()
+        assert_raises_rpc_error(-13, "walletpassphrase", activated.signpqrawtransaction, raw)
+        backup = os.path.join(self.options.tmpdir, "pq-wallet-backup.dat")
+        activated.backupwallet(backup)
+
+        self.restart_node(0)
+        assert_equal(activated.getpqaddressinfo(address)["known"], True)
+        assert_raises_rpc_error(-13, "walletpassphrase", activated.signpqrawtransaction, raw)
+        activated.walletpassphrase(passphrase, 600)
+        assert_equal(activated.signpqrawtransaction(raw)["complete"], True)
+        activated.walletpassphrasechange(passphrase, "synthetic-new-passphrase")
+        activated.walletlock()
+        assert_raises_rpc_error(-14, "incorrect", activated.walletpassphrase, passphrase, 600)
+        activated.walletpassphrase("synthetic-new-passphrase", 600)
+        assert_equal(activated.signpqrawtransaction(raw)["complete"], True)
+
+        # Restore the actual BDB backup, including the original master key
+        # and experimental format marker. No private-key export is used.
+        self.stop_node(0)
+        wallet_path = os.path.join(self.options.tmpdir, "node0", "regtest", "wallets", "wallet.dat")
+        shutil.copyfile(backup, wallet_path)
+        self.start_node(0)
+        assert_equal(activated.getpqaddressinfo(address)["known"], True)
+        activated.walletpassphrase(passphrase, 600)
+        signed = activated.signpqrawtransaction(raw)
+        assert_equal(signed["complete"], True)
+        txid = activated.sendrawtransaction(signed["hex"], True)
+        mined = activated.generatetoaddress(1, legacy_address, 1000000)
+        assert_equal(len(mined), 1)
+        assert txid in activated.getblock(mined[0])["tx"]
+        self.log.info("Encrypted PQ wallet generation, lock, restart, passphrase change, backup restore and spend passed")
 
 if __name__ == "__main__":
     MLDSA65Regtest().main()

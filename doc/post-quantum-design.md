@@ -212,3 +212,40 @@ relay, getblocktemplate sigop cost and native generatetoaddress inclusion.
 Existing DGW and scrypt fixture fixes retained. Linux x86_64 integrated
 tests only; standalone five-platform checks remain. No independent audit,
 full cross-platform Core validation or production deployment yet.
+
+## Sixth increment — encrypted PQ wallet research
+
+After successful mempool validation (47324210770), add a separate encrypted
+key store to the existing BDB wallet. Only an encrypted, unlocked wallet on
+explicitly opted-in regtest, after the activation block, may generate keys
+through the RPC. No plaintext seed records, PQ keypool, HD or WIF export.
+Each record pqkey65v1 is keyed by the raw 32-byte public-key SHA256
+commitment and contains 12-byte random nonce, 32-byte seed ciphertext,
+16-byte AES-256-GCM authentication tag. Key derivation is HMAC-SHA256 of
+the existing wallet master key with fixed PQ-specific domain; AAD is the
+commitment. Decryption authenticates before use and regenerates the key
+to check the commitment. Seed copies use secure allocator and scoped
+cleansing; OpenSSL provider internal allocations still require review.
+Existing wallet passphrase KDF and master key encryption are unchanged.
+
+Atomically persist key and minimum wallet version 180700 with synchronous
+BDB commit. Existing 0.18.6 must reject that wallet; opt-in research
+loader accepts this one experimental marker without changing client
+version. Normal wallets remain unchanged. Preserve marker/key record in
+key-only salvage; actual salvage/old-binary tests remain pending.
+Explicitly refuse dumpwallet if PQ keys exist, since its old text format
+cannot back up these seeds. Use full backupwallet after each new key;
+HD seed alone cannot restore them.
+
+Research-only RPCs: getnewaddress "" "mldsa65", getpqaddressinfo address
+(known key and scriptPubKey, not balance), signpqrawtransaction hex
+(all inputs confirmed native v1/32, owned, unsigned; max 16; no broadcast).
+The normal address decoder, wallet IsMine, coin selection, balances,
+sendtoaddress, automatic change, transaction history and Qt remain
+unchanged. Never fund experimental addresses except disposable regtest.
+Tests generate encrypted keys, lock/restart, change passphrase, restore
+full BDB backup and sign/spend through existing raw RPC/mempool/mining.
+Linux x86_64 now builds wallet-enabled Core with pinned BDB; other
+platforms retain standalone crypto/address validation. All new behavior
+requires CI verification and independent security review. No release,
+mainnet/testnet activation, or client version bump.

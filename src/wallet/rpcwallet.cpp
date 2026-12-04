@@ -4,6 +4,11 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <amount.h>
+#include <chainparams.h>
+#include <coins.h>
+#include <crypto/pq_address.h>
+#include <consensus/tx_verify.h>
+#include <script/interpreter.h>
 #include <base58.h>
 #include <chain.h>
 #include <consensus/validation.h>
@@ -130,6 +135,88 @@ std::string AccountFromValue(const UniValue& value)
     return strAccount;
 }
 
+// Separate research interface: normal destination decoding, balance
+// tracking and automatic coin selection are not enabled yet.
+static void EnsurePQWalletActive(CWallet* wallet, bool unlock)
+{
+    const auto& params = Params().GetConsensus();
+    if (params.MLDSA65Height < 0 || !chainActive.Tip() ||
+        chainActive.Height() < params.MLDSA65Height ||
+        !IsWitnessEnabled(chainActive.Tip(), params))
+        throw JSONRPCError(RPC_WALLET_ERROR, "ML-DSA-65 wallet research requires active opt-in regtest");
+    if (unlock) {
+        if (!wallet->IsCrypted())
+            throw JSONRPCError(RPC_WALLET_WRONG_ENC_STATE, "ML-DSA-65 requires an encrypted wallet");
+        EnsureWalletIsUnlocked(wallet);
+    }
+}
+
+static UniValue getpqaddressinfo(const JSONRPCRequest& request)
+{
+    CWallet* const wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error("getpqaddressinfo address\nExperimental regtest-only address and ownership information; not a balance query.");
+    LOCK2(cs_main, wallet->cs_wallet);
+    EnsurePQWalletActive(wallet, false);
+    mldsa65::KeyHash commitment{};
+    if (!pq_address::DecodeRegtest(request.params[0].get_str(), commitment))
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid experimental ML-DSA-65 address");
+    uint256 id;
+    std::copy(commitment.begin(), commitment.end(), id.begin());
+    const CScript script = CScript() << OP_1 << std::vector<unsigned char>(commitment.begin(), commitment.end());
+    UniValue out(UniValue::VOBJ);
+    out.pushKV("scriptPubKey", HexStr(script.begin(), script.end()));
+    out.pushKV("known", wallet->HavePQKey(id));
+    out.pushKV("experimental", true);
+    return out;
+}
+
+static UniValue signpqrawtransaction(const JSONRPCRequest& request)
+{
+    CWallet* const wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error("signpqrawtransaction hexstring\nExperimental regtest only. All inputs must be confirmed native ML-DSA-65 UTXOs owned by this encrypted wallet. Does not broadcast or select coins.");
+    LOCK2(cs_main, wallet->cs_wallet);
+    EnsurePQWalletActive(wallet, true);
+    CMutableTransaction tx;
+    if (!DecodeHexTx(tx, request.params[0].get_str(), true, true))
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Invalid raw transaction");
+    const CTransaction unsignedTx(tx);
+    CValidationState state;
+    if (!CheckTransaction(unsignedTx, state) || unsignedTx.IsCoinBase() || tx.vin.size() > 16)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid transaction or more than 16 inputs");
+    CAmount fee;
+    if (!Consensus::CheckTxInputs(unsignedTx, state, *pcoinsTip, chainActive.Height()+1, fee))
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Inputs not available or invalid amounts");
+    const PrecomputedTransactionData txdata(unsignedTx);
+    for (unsigned int i = 0; i < tx.vin.size(); ++i) {
+        const auto& coin = pcoinsTip->AccessCoin(tx.vin[i].prevout);
+        int version;
+        std::vector<unsigned char> program;
+        if (coin.IsSpent() || !coin.out.scriptPubKey.IsWitnessProgram(version, program) ||
+            version != 1 || program.size() != 32 || !tx.vin[i].scriptSig.empty() ||
+            !tx.vin[i].scriptWitness.IsNull())
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected unsigned confirmed native ML-DSA-65 inputs only");
+        uint256 id;
+        std::copy(program.begin(), program.end(), id.begin());
+        mldsa65::Key key(nullptr, EVP_PKEY_free);
+        mldsa65::PublicKey pub{};
+        mldsa65::Signature sig{};
+        const auto digest = MLDSA65SignatureHash(program, unsignedTx, i, coin.out.nValue, &txdata);
+        if (!wallet->GetPQKey(id, key) || !mldsa65::ExportPublic(key, pub) ||
+            !mldsa65::Sign(key, digest.begin(), digest.size(), sig) ||
+            !mldsa65::Verify(pub.data(), pub.size(), digest.begin(), digest.size(), sig.data(), sig.size()))
+            throw JSONRPCError(RPC_WALLET_ERROR, "ML-DSA-65 key unavailable or signing failed");
+        tx.vin[i].scriptWitness.stack = {{sig.begin(), sig.end()}, {pub.begin(), pub.end()}};
+    }
+    UniValue out(UniValue::VOBJ);
+    out.pushKV("hex", EncodeHexTx(CTransaction(tx)));
+    out.pushKV("complete", true);
+    return out;
+}
+
 UniValue getnewaddress(const JSONRPCRequest& request)
 {
     CWallet * const pwallet = GetWalletForJSONRPCRequest(request);
@@ -146,6 +233,7 @@ UniValue getnewaddress(const JSONRPCRequest& request)
             "\nArguments:\n"
             "1. \"account\"        (string, optional) DEPRECATED. The account name for the address to be linked to. If not provided, the default account \"\" is used. It can also be set to the empty string \"\" to represent the default account. The account does not need to exist, it will be created if there is no account by the given name.\n"
             "2. \"address_type\"   (string, optional) The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\". Default is set by -addresstype.\n"
+            "   Experimental mldsa65 is available only in encrypted unlocked active opt-in regtest wallets; not supported by normal send/balance RPCs. Back up wallet.dat after each generated key.\n"
             "\nResult:\n"
             "\"address\"    (string) The new garlicoin address\n"
             "\nExamples:\n"
@@ -159,6 +247,18 @@ UniValue getnewaddress(const JSONRPCRequest& request)
     std::string strAccount;
     if (!request.params[0].isNull())
         strAccount = AccountFromValue(request.params[0]);
+
+    if (!request.params[1].isNull() && request.params[1].get_str() == "mldsa65") {
+        EnsurePQWalletActive(pwallet, true);
+        if (!strAccount.empty())
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Experimental PQ addresses do not support accounts");
+        uint256 id;
+        if (!pwallet->GeneratePQKey(id))
+            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to persist encrypted ML-DSA-65 key");
+        const auto address = pq_address::EncodeWitness("rgrlc", 1, std::vector<uint8_t>(id.begin(), id.end()));
+        if (address.empty()) throw JSONRPCError(RPC_WALLET_ERROR, "PQ address encoding failed");
+        return address;
+    }
 
     OutputType output_type = g_address_type;
     if (!request.params[1].isNull()) {
@@ -3551,6 +3651,8 @@ static const CRPCCommand commands[] =
     { "wallet",             "getaddressesbyaccount",    &getaddressesbyaccount,    {"account"} },
     { "wallet",             "getbalance",               &getbalance,               {"account","minconf","include_watchonly"} },
     { "wallet",             "getnewaddress",            &getnewaddress,            {"account","address_type"} },
+    { "wallet",             "getpqaddressinfo",         &getpqaddressinfo,         {"address"} },
+    { "wallet",             "signpqrawtransaction",     &signpqrawtransaction,     {"hexstring"} },
     { "wallet",             "getrawchangeaddress",      &getrawchangeaddress,      {"address_type"} },
     { "wallet",             "getreceivedbyaccount",     &getreceivedbyaccount,     {"account","minconf"} },
     { "wallet",             "getreceivedbyaddress",     &getreceivedbyaddress,     {"address","minconf"} },

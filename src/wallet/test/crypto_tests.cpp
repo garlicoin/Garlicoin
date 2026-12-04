@@ -123,4 +123,47 @@ BOOST_AUTO_TEST_CASE(decrypt) {
     }
 }
 
+BOOST_AUTO_TEST_CASE(pq_seed_authenticated_encryption)
+{
+    struct PQTestStore : CCryptoKeyStore {
+        using CCryptoKeyStore::EncryptKeys;
+        using CCryptoKeyStore::Unlock;
+        using CCryptoKeyStore::WrapPQSeed;
+        using CCryptoKeyStore::UnwrapPQSeed;
+    } store;
+    CKey legacy;
+    legacy.MakeNewKey(true);
+    BOOST_REQUIRE(store.AddKeyPubKey(legacy, legacy.GetPubKey()));
+    CKeyingMaterial master(32, 0x31), seed(32, 0x42), decoded;
+    const uint256 id = GetRandHash();
+    std::vector<unsigned char> record, second;
+    BOOST_CHECK(!store.WrapPQSeed(id, seed, record));
+    BOOST_REQUIRE(store.EncryptKeys(master));
+    BOOST_REQUIRE(store.Unlock(master));
+    BOOST_REQUIRE(store.WrapPQSeed(id, seed, record));
+    BOOST_REQUIRE_EQUAL(record.size(), 60);
+    BOOST_REQUIRE(store.WrapPQSeed(id, seed, second));
+    BOOST_CHECK(record != second);
+    BOOST_REQUIRE(store.UnwrapPQSeed(id, record, decoded));
+    BOOST_CHECK(decoded == seed);
+    for (std::size_t i = 0; i < record.size(); ++i) {
+        auto changed = record;
+        changed[i] ^= 1;
+        BOOST_CHECK(!store.UnwrapPQSeed(id, changed, decoded));
+        BOOST_CHECK(decoded.empty());
+    }
+    auto wrong = id;
+    wrong.begin()[0] ^= 1;
+    BOOST_CHECK(!store.UnwrapPQSeed(wrong, record, decoded));
+    auto short_record = record;
+    short_record.pop_back();
+    BOOST_CHECK(!store.UnwrapPQSeed(id, short_record, decoded));
+    BOOST_REQUIRE(store.Lock());
+    BOOST_CHECK(!store.UnwrapPQSeed(id, record, decoded));
+    BOOST_CHECK(!store.WrapPQSeed(id, seed, second));
+    BOOST_REQUIRE(store.Unlock(master));
+    BOOST_REQUIRE(store.UnwrapPQSeed(id, record, decoded));
+    BOOST_CHECK(decoded == seed);
+}
+
 BOOST_AUTO_TEST_SUITE_END()

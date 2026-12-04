@@ -133,6 +133,10 @@ protected:
 
     bool Unlock(const CKeyingMaterial& vMasterKeyIn);
     CryptedKeyMap mapCryptedKeys;
+    bool WrapPQSeed(const uint256& id, const CKeyingMaterial& seed,
+                    std::vector<unsigned char>& record) const;
+    bool UnwrapPQSeed(const uint256& id, const std::vector<unsigned char>& record,
+                      CKeyingMaterial& seed) const;
 
 public:
     CCryptoKeyStore() : fUseCrypto(false), fDecryptionThoroughlyChecked(false)

@@ -85,11 +85,16 @@ jobs:
           path: |
             depends/built
             depends/sources
-          key: pq-depends-v2-${{ matrix.label }}-${{ hashFiles('depends/**') }}
+          key: pq-depends-v3-${{ matrix.label }}-${{ hashFiles('depends/**') }}
 
       - name: Build Garlicoin's pinned dependencies (Linux / Windows)
         if: runner.os == 'Linux'
-        run: make -j2 -C depends HOST="$HOST" NO_QT=1 NO_WALLET=1 NO_UPNP=1
+        run: |
+          if [ "${{ matrix.label }}" = linux-x86_64 ]; then
+            make -j2 -C depends HOST="$HOST" NO_QT=1 NO_UPNP=1
+          else
+            make -j2 -C depends HOST="$HOST" NO_QT=1 NO_WALLET=1 NO_UPNP=1
+          fi
 
       - name: Build Garlicoin's pinned dependencies (macOS)
         if: runner.os == 'macOS'
@@ -146,12 +151,13 @@ jobs:
           set -euo pipefail
           ./autogen.sh
           CONFIG_SITE="$PWD/depends/$HOST/share/config.site" ./configure \
-            --disable-wallet --without-gui --without-miniupnpc --disable-zmq --enable-sse2
+            --enable-wallet --without-gui --without-miniupnpc --disable-zmq --enable-sse2
           make -j2
           make -j2 -C src test/test_garlicoin
           src/test/test_garlicoin --run_test=bech32_tests
           src/test/test_garlicoin --run_test=base58_tests
           src/test/test_garlicoin --run_test=script_tests/mldsa65_regtest_rules
+          src/test/test_garlicoin --run_test=wallet_crypto/pq_seed_authenticated_encryption
 
       - name: Install functional PoW test dependency
         if: matrix.label == 'linux-x86_64'
@@ -159,7 +165,7 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Run isolated regtest block activation and mempool tests
+      - name: Run isolated regtest consensus, mempool and encrypted wallet tests
         if: matrix.label == 'linux-x86_64'
         env:
           GARLICOIN_SCRYPT: '1'

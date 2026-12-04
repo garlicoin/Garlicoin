@@ -6,6 +6,7 @@
 #include <wallet/walletdb.h>
 
 #include <base58.h>
+#include <chainparams.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <fs.h>
@@ -85,6 +86,17 @@ bool CWalletDB::WriteCryptedKey(const CPubKey& vchPubKey,
     EraseIC(std::make_pair(std::string("key"), vchPubKey));
     EraseIC(std::make_pair(std::string("wkey"), vchPubKey));
     return true;
+}
+
+bool CWalletDB::WritePQKey(const uint256& id, const std::vector<unsigned char>& record)
+{
+    if (record.size() != 60 || !batch.TxnBegin()) return false;
+    if (!WriteMinVersion(FEATURE_PQ_EXPERIMENT) ||
+        !WriteIC(std::make_pair(std::string("pqkey65v1"), id), record, false)) {
+        batch.TxnAbort();
+        return false;
+    }
+    return batch.TxnCommit(DB_TXN_SYNC);
 }
 
 bool CWalletDB::WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey)
@@ -423,6 +435,17 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             }
             wss.fIsEncrypted = true;
         }
+        else if (strType == "pqkey65v1")
+        {
+            uint256 id;
+            std::vector<unsigned char> record;
+            ssKey >> id;
+            ssValue >> record;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQKey(id, record)) {
+                strErr = "Error reading encrypted PQ wallet key";
+                return false;
+            }
+        }
         else if (strType == "keymeta")
         {
             CPubKey vchPubKey;
@@ -515,7 +538,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
 bool CWalletDB::IsKeyType(const std::string& strType)
 {
     return (strType== "key" || strType == "wkey" ||
-            strType == "mkey" || strType == "ckey");
+            strType == "mkey" || strType == "ckey" || strType == "pqkey65v1");
 }
 
 DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
@@ -529,7 +552,8 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         int nMinVersion = 0;
         if (batch.Read((std::string)"minversion", nMinVersion))
         {
-            if (nMinVersion > CLIENT_VERSION)
+            if (nMinVersion > CLIENT_VERSION &&
+                !(nMinVersion == FEATURE_PQ_EXPERIMENT && Params().GetConsensus().MLDSA65Height >= 0))
                 return DB_TOO_NEW;
             pwallet->LoadMinVersion(nMinVersion);
         }
@@ -585,6 +609,10 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         result = DB_CORRUPT;
     }
 
+    if (pwallet->HasPQKeys() && (!pwallet->IsCrypted() ||
+        pwallet->GetVersion() != FEATURE_PQ_EXPERIMENT || Params().GetConsensus().MLDSA65Height < 0))
+        return DB_CORRUPT;
+
     if (fNoncriticalErrors && result == DB_LOAD_OK)
         result = DB_NONCRITICAL_ERROR;
 
@@ -632,7 +660,8 @@ DBErrors CWalletDB::FindWalletTx(std::vector<uint256>& vTxHash, std::vector<CWal
         int nMinVersion = 0;
         if (batch.Read((std::string)"minversion", nMinVersion))
         {
-            if (nMinVersion > CLIENT_VERSION)
+            if (nMinVersion > CLIENT_VERSION &&
+                !(nMinVersion == FEATURE_PQ_EXPERIMENT && Params().GetConsensus().MLDSA65Height >= 0))
                 return DB_TOO_NEW;
         }
 
@@ -794,6 +823,14 @@ bool CWalletDB::RecoverKeysOnlyFilter(void *callbackData, CDataStream ssKey, CDa
         LOCK(dummyWallet->cs_wallet);
         fReadOK = ReadKeyValue(dummyWallet, ssKey, ssValue,
                                dummyWss, strType, strErr);
+    }
+    // Preserve the PQ downgrade marker during key-only salvage as well.
+    if (strType == "minversion") {
+        try {
+            int version;
+            ssValue >> version;
+            return version == FEATURE_PQ_EXPERIMENT;
+        } catch (...) { return false; }
     }
     if (!IsKeyType(strType) && strType != "hdchain")
         return false;

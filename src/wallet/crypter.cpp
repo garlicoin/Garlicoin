@@ -5,6 +5,10 @@
 #include <wallet/crypter.h>
 
 #include <crypto/aes.h>
+#include <crypto/hmac_sha256.h>
+#include <random.h>
+#include <openssl/evp.h>
+#include <memory>
 #include <crypto/sha512.h>
 #include <script/script.h>
 #include <script/standard.h>
@@ -323,5 +327,70 @@ bool CCryptoKeyStore::EncryptKeys(CKeyingMaterial& vMasterKeyIn)
             return false;
     }
     mapKeys.clear();
+    return true;
+}
+
+namespace {
+constexpr int PQ_NONCE = 12;
+constexpr int PQ_SEED = 32;
+constexpr int PQ_TAG = 16;
+const unsigned char PQ_WRAP_DOMAIN[] = "Garlicoin/wallet/ML-DSA-65/seed/v1";
+
+CKeyingMaterial PQWrappingKey(const CKeyingMaterial& master)
+{
+    CKeyingMaterial key(32);
+    CHMAC_SHA256(master.data(), master.size()).Write(PQ_WRAP_DOMAIN, sizeof(PQ_WRAP_DOMAIN)-1).Finalize(key.data());
+    return key;
+}
+using CipherContext = std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)>;
+}
+
+bool CCryptoKeyStore::WrapPQSeed(const uint256& id, const CKeyingMaterial& seed,
+                                  std::vector<unsigned char>& record) const
+{
+    LOCK(cs_KeyStore);
+    record.clear();
+    if (!IsCrypted() || vMasterKey.size() != 32 || seed.size() != PQ_SEED) return false;
+    const auto key = PQWrappingKey(vMasterKey);
+    std::vector<unsigned char> data(PQ_NONCE + PQ_SEED + PQ_TAG);
+    GetStrongRandBytes(data.data(), PQ_NONCE);
+    CipherContext ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+    int len = 0, tail = 0;
+    if (!ctx || EVP_EncryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, PQ_NONCE, nullptr) != 1 ||
+        EVP_EncryptInit_ex(ctx.get(), nullptr, nullptr, key.data(), data.data()) != 1 ||
+        EVP_EncryptUpdate(ctx.get(), nullptr, &len, id.begin(), id.size()) != 1 ||
+        EVP_EncryptUpdate(ctx.get(), data.data()+PQ_NONCE, &len, seed.data(), seed.size()) != 1 ||
+        len != PQ_SEED ||
+        EVP_EncryptFinal_ex(ctx.get(), data.data()+PQ_NONCE+len, &tail) != 1 || tail != 0 ||
+        EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_GET_TAG, PQ_TAG, data.data()+PQ_NONCE+PQ_SEED) != 1)
+        return false;
+    record.swap(data);
+    return true;
+}
+
+bool CCryptoKeyStore::UnwrapPQSeed(const uint256& id, const std::vector<unsigned char>& record,
+                                    CKeyingMaterial& seed) const
+{
+    LOCK(cs_KeyStore);
+    CKeyingMaterial empty;
+    seed.swap(empty);
+    if (!IsCrypted() || vMasterKey.size() != 32 || record.size() != PQ_NONCE+PQ_SEED+PQ_TAG) return false;
+    const auto key = PQWrappingKey(vMasterKey);
+    CKeyingMaterial plain(PQ_SEED + 16);
+    std::vector<unsigned char> tag(record.end()-PQ_TAG, record.end());
+    CipherContext ctx(EVP_CIPHER_CTX_new(), EVP_CIPHER_CTX_free);
+    int len = 0, tail = 0;
+    if (!ctx || EVP_DecryptInit_ex(ctx.get(), EVP_aes_256_gcm(), nullptr, nullptr, nullptr) != 1 ||
+        EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_IVLEN, PQ_NONCE, nullptr) != 1 ||
+        EVP_DecryptInit_ex(ctx.get(), nullptr, nullptr, key.data(), record.data()) != 1 ||
+        EVP_DecryptUpdate(ctx.get(), nullptr, &len, id.begin(), id.size()) != 1 ||
+        EVP_DecryptUpdate(ctx.get(), plain.data(), &len, record.data()+PQ_NONCE, PQ_SEED) != 1 ||
+        len != PQ_SEED ||
+        EVP_CIPHER_CTX_ctrl(ctx.get(), EVP_CTRL_GCM_SET_TAG, PQ_TAG, tag.data()) != 1 ||
+        EVP_DecryptFinal_ex(ctx.get(), plain.data()+len, &tail) != 1 || tail != 0)
+        return false;
+    plain.resize(PQ_SEED);
+    seed.swap(plain);
     return true;
 }

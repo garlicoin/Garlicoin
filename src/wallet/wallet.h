@@ -7,6 +7,7 @@
 #define BITCOIN_WALLET_WALLET_H
 
 #include <amount.h>
+#include <crypto/mldsa.h>
 #include <policy/feerate.h>
 #include <streams.h>
 #include <tinyformat.h>
@@ -95,6 +96,9 @@ enum WalletFeature
     FEATURE_HD_SPLIT = 139900, // Wallet with HD chain split (change outputs will use m/0'/1'/k)
 
     FEATURE_NO_DEFAULT_KEY = 159900, // Wallet without a default key written
+
+    // Experimental wallet format; old 0.18.6 releases must refuse to open it.
+    FEATURE_PQ_EXPERIMENT = 180700,
 
     FEATURE_LATEST = FEATURE_COMPRPUBKEY // HD is optional, use FEATURE_COMPRPUBKEY as latest version
 };
@@ -736,6 +740,7 @@ private:
      */
     bool AddWatchOnly(const CScript& dest) override;
 
+    std::map<uint256, std::vector<unsigned char>> mapPQKeys;
     std::unique_ptr<CWalletDBWrapper> dbw;
 
     /**
@@ -903,6 +908,11 @@ public:
     bool AddCryptedKey(const CPubKey &vchPubKey, const std::vector<unsigned char> &vchCryptedSecret) override;
     //! Adds an encrypted key to the store, without saving it to disk (used by LoadWallet)
     bool LoadCryptedKey(const CPubKey &vchPubKey, const std::vector<unsigned char> &vchCryptedSecret);
+    bool LoadPQKey(const uint256& id, const std::vector<unsigned char>& record);
+    bool HasPQKeys() const;
+    bool HavePQKey(const uint256& id) const;
+    bool GeneratePQKey(uint256& id);
+    bool GetPQKey(const uint256& id, mldsa65::Key& key) const;
     bool AddCScript(const CScript& redeemScript) override;
     bool LoadCScript(const CScript& redeemScript);
 

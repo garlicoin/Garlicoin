@@ -6,6 +6,8 @@
 #include <wallet/wallet.h>
 
 #include <base58.h>
+#include <chainparams.h>
+#include <support/cleanse.h>
 #include <checkpoints.h>
 #include <chain.h>
 #include <wallet/coincontrol.h>
@@ -378,6 +380,76 @@ bool CWallet::LoadWatchOnly(const CScript &dest)
     return CCryptoKeyStore::AddWatchOnly(dest);
 }
 
+namespace {
+struct ScopedPQSeed {
+    mldsa65::Seed value{};
+    ~ScopedPQSeed() { memory_cleanse(value.data(), value.size()); }
+};
+}
+
+bool CWallet::LoadPQKey(const uint256& id, const std::vector<unsigned char>& record)
+{
+    LOCK(cs_wallet);
+    return record.size() == 60 && mapPQKeys.emplace(id, record).second;
+}
+
+bool CWallet::HasPQKeys() const
+{
+    LOCK(cs_wallet);
+    return !mapPQKeys.empty();
+}
+
+bool CWallet::HavePQKey(const uint256& id) const
+{
+    LOCK(cs_wallet);
+    return mapPQKeys.count(id) != 0;
+}
+
+bool CWallet::GeneratePQKey(uint256& id)
+{
+    LOCK(cs_wallet);
+    if (Params().GetConsensus().MLDSA65Height < 0 || !IsCrypted() || IsLocked() ||
+        nWalletVersion > FEATURE_PQ_EXPERIMENT) return false;
+    auto key = mldsa65::Generate();
+    ScopedPQSeed seed;
+    mldsa65::PublicKey pub{};
+    mldsa65::KeyHash commitment{};
+    if (!key || !mldsa65::ExportSeed(key, seed.value) || !mldsa65::ExportPublic(key, pub) ||
+        !mldsa65::PublicKeyHash(pub, commitment)) return false;
+    std::copy(commitment.begin(), commitment.end(), id.begin());
+    if (mapPQKeys.count(id)) return false;
+    const CKeyingMaterial plain(seed.value.begin(), seed.value.end());
+    std::vector<unsigned char> encrypted;
+    if (!WrapPQSeed(id, plain, encrypted)) return false;
+    // Do not return an address until both key and downgrade guard are
+    // durably committed in one database transaction.
+    CWalletDB db(*dbw);
+    if (!db.WritePQKey(id, encrypted)) return false;
+    mapPQKeys.emplace(id, std::move(encrypted));
+    LoadMinVersion(FEATURE_PQ_EXPERIMENT);
+    return true;
+}
+
+bool CWallet::GetPQKey(const uint256& id, mldsa65::Key& key) const
+{
+    LOCK(cs_wallet);
+    key.reset();
+    const auto it = mapPQKeys.find(id);
+    if (it == mapPQKeys.end() || IsLocked()) return false;
+    CKeyingMaterial plain;
+    if (!UnwrapPQSeed(id, it->second, plain) || plain.size() != mldsa65::SEED_SIZE) return false;
+    ScopedPQSeed seed;
+    std::copy(plain.begin(), plain.end(), seed.value.begin());
+    auto derived = mldsa65::FromSeed(seed.value);
+    mldsa65::PublicKey pub{};
+    mldsa65::KeyHash commitment{};
+    if (!derived || !mldsa65::ExportPublic(derived, pub) ||
+        !mldsa65::PublicKeyHash(pub, commitment) ||
+        !std::equal(commitment.begin(), commitment.end(), id.begin())) return false;
+    key = std::move(derived);
+    return true;
+}
+
 bool CWallet::Unlock(const SecureString& strWalletPassphrase)
 {
     CCrypter crypter;
@@ -391,8 +463,17 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
                 return false;
             if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, _vMasterKey))
                 continue; // try another master key
-            if (CCryptoKeyStore::Unlock(_vMasterKey))
+            if (CCryptoKeyStore::Unlock(_vMasterKey)) {
+                for (const auto& entry : mapPQKeys) {
+                    mldsa65::Key key(nullptr, EVP_PKEY_free);
+                    if (!GetPQKey(entry.first, key)) {
+                        Lock();
+                        LogPrintf("Error decrypting experimental PQ wallet key record\n");
+                        return false;
+                    }
+                }
                 return true;
+            }
         }
     }
     return false;
