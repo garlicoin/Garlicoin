@@ -79,13 +79,22 @@ jobs:
           case "${{ matrix.label }}:$host" in macos-intel:x86_64-apple-darwin*|macos-arm64:aarch64-apple-darwin*) ;; *) exit 1;; esac
           echo "HOST=$host" >> "$GITHUB_ENV"
 
+      # Hash only the immutable tracked dependency source tree, before build.
+      # Do not rehash generated depends files during the cache post action.
+      - name: Compute pinned dependency cache key
+        id: depends-key
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "tree=$(git rev-parse HEAD:depends)" >> "$GITHUB_OUTPUT"
+
       - name: Cache pinned depends
         uses: actions/cache@v4
         with:
           path: |
             depends/built
             depends/sources
-          key: pq-depends-v3-${{ matrix.label }}-${{ hashFiles('depends/**') }}
+          key: pq-depends-v4-${{ matrix.label }}-${{ steps.depends-key.outputs.tree }}
 
       - name: Build Garlicoin's pinned dependencies (Linux / Windows)
         if: runner.os == 'Linux'
