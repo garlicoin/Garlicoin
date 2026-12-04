@@ -1146,6 +1146,13 @@ bool AppInitParameterInteraction()
     if (gArgs.IsArgSet("-regtestmldsafailverify") &&
         (!chainparams.MineBlocksOnDemand() || chainparams.GetConsensus().MLDSA65Height < 0))
         return InitError("ML-DSA-65 verification fault injection requires opt-in regtest.");
+    if (gArgs.IsArgSet("-regtestpqdbfault")) {
+        const auto mode = gArgs.GetArg("-regtestpqdbfault", std::string(""));
+        if (!chainparams.MineBlocksOnDemand() || chainparams.GetConsensus().MLDSA65Height < 0 ||
+            (mode != "abort-state" && mode != "abort-child" &&
+             mode != "crash-before-commit" && mode != "crash-after-commit"))
+            return InitError("PQ database fault injection requires opt-in regtest and a valid fault mode.");
+    }
 
     if (gArgs.IsArgSet("-vbparams")) {
         // Allow overriding version bits parameters for testing

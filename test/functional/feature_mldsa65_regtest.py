@@ -731,5 +731,53 @@ class MLDSA65Regtest(BitcoinTestFramework):
                      activated.getpqaddressinfo(next_address)["scriptPubKey"])
         self.log.info("PQ-06 pre-activation and rewind payment guards, legacy compatibility, active coinbase passed")
 
+        # PQ-08: real on-disk BDB transaction failures at issuance. Use
+        # only this disposable wallet. A successful commit before a crash
+        # may burn one unused index, but must never reissue it.
+        activated.walletpassphrase(passphrase, 600)
+        expected = activated.getwalletinfo()["pq_next_external"]
+        balance = activated.getbalance()
+        coins = sorted((o["txid"], o["vout"], o["amount"]) for o in activated.listunspent(1))
+        for mode in ("abort-state", "abort-child", "crash-before-commit", "crash-after-commit"):
+            self.restart_node(0, activated.extra_args + ["-regtestpqdbfault=" + mode])
+            activated.walletpassphrase(passphrase, 600)
+            assert_equal(activated.getwalletinfo()["pq_next_external"], expected)
+            if mode.startswith("abort"):
+                assert_raises_rpc_error(-4, "Failed to persist", activated.getnewaddress, "", "mldsa65")
+                assert_equal(activated.getwalletinfo()["pq_next_external"], expected)
+                # The failure latches the wallet until restart.
+                assert_raises_rpc_error(-4, "Failed to persist", activated.getnewaddress, "", "mldsa65")
+                self.stop_node(0)
+            else:
+                try:
+                    activated.getnewaddress("", "mldsa65")
+                    raise AssertionError("fault injection returned an address")
+                except (http.client.RemoteDisconnected, ConnectionError):
+                    pass
+                # Unlike normal shutdown, an injected process exit is
+                # required to be nonzero. Reset the framework bookkeeping.
+                assert_equal(activated.process.wait(timeout=60),
+                             86 if mode == "crash-before-commit" else 87)
+                activated.running = False
+                activated.process = None
+                activated.rpc_connected = False
+                activated.rpc = None
+                if mode == "crash-after-commit":
+                    expected += 1
+            self.start_node(0)
+            activated.walletpassphrase(passphrase, 600)
+            assert_equal(activated.getwalletinfo()["pq_next_external"], expected)
+            assert_equal(activated.getbalance(), balance)
+            assert_equal(sorted((o["txid"], o["vout"], o["amount"]) for o in activated.listunspent(1)), coins)
+            self.log.info("PQ-08 %s preserved committed counter and UTXOs", mode)
+        fresh = activated.getnewaddress("", "mldsa65")
+        assert fresh != next_address
+        assert_equal(activated.getwalletinfo()["pq_next_external"], expected + 1)
+        activated.settxfee(Decimal("0.001"))
+        txid = activated.sendtoaddress(fresh, Decimal("0.1"))
+        mined = activated.generatetoaddress(1, legacy_address, 1000000)
+        assert txid in activated.getblock(mined[0])["tx"]
+        self.log.info("PQ-08 real BDB abort/crash recovery and post-recovery spend passed")
+
 if __name__ == "__main__":
     MLDSA65Regtest().main()

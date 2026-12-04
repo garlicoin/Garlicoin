@@ -18,6 +18,7 @@
 #include <wallet/wallet.h>
 
 #include <atomic>
+#include <cstdlib>
 
 #include <boost/thread.hpp>
 
@@ -91,8 +92,18 @@ bool CWalletDB::WriteCryptedKey(const CPubKey& vchPubKey,
 bool CWalletDB::WritePQState(const std::vector<uint32_t>& state, const std::vector<PQChildRecord>& children)
 {
     if (state.size() != 5 || !batch.TxnBegin()) return false;
+    // Hidden test-only fault modes. Only target issuance/refill commits,
+    // never initialization or a pending recovery scan. No effect outside
+    // explicitly opted-in regtest; validated at startup as well.
+    const std::string fault = Params().MineBlocksOnDemand() &&
+        Params().GetConsensus().MLDSA65Height >= 0 && !children.empty() && state[4] == 0
+        ? gArgs.GetArg("-regtestpqdbfault", std::string("")) : std::string();
     if (!WriteMinVersion(FEATURE_PQ_HD_POOL) ||
         !WriteIC(std::string("pqstate65v2"), state)) {
+        batch.TxnAbort();
+        return false;
+    }
+    if (fault == "abort-state") {
         batch.TxnAbort();
         return false;
     }
@@ -101,8 +112,16 @@ bool CWalletDB::WritePQState(const std::vector<uint32_t>& state, const std::vect
             batch.TxnAbort();
             return false;
         }
+        if (fault == "abort-child") {
+            batch.TxnAbort();
+            return false;
+        }
     }
-    return batch.TxnCommit(DB_TXN_SYNC);
+    // Intentional abrupt exit without destructors, flush or clean shutdown.
+    if (fault == "crash-before-commit") std::_Exit(86);
+    if (!batch.TxnCommit(DB_TXN_SYNC)) return false;
+    if (fault == "crash-after-commit") std::_Exit(87);
+    return true;
 }
 
 bool CWalletDB::WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey)

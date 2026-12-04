@@ -679,3 +679,41 @@ blocks force fScriptChecks=true despite assumevalid; existing functional
 runs use -assumevalid=0 and do not exercise that optimization.
 Do not reduce resource costs based on fast CI runners. No mainnet,
 wallet format, activation or consensus changes.
+
+
+## PQ-08 — wallet write failures and database recovery
+
+PQ keypool state write failure latches the wallet against further PQ
+issuance/signing until restart; this includes an uncertain commit result.
+A failed transaction record write in a PQ wallet latches the same error,
+marks recovery pending in memory and attempts to persist the pending
+marker. Scanning stops and reports failure instead of clearing a
+pending recovery when a wallet transaction was not persisted. If the
+database cannot persist even that marker, explicit restore/rescan is
+required; these changes cannot guarantee recovery from arbitrary disk
+failure or deletion of data.
+
+The hidden -regtestpqdbfault argument is accepted only in opted-in
+regtest, with modes abort-state, abort-child, crash-before-commit,
+crash-after-commit. It targets a nonpending state write with new child
+records, not initialization. The first two abort an actual BDB
+transaction after writing state or the first child. The latter two
+abruptly exit the process with distinct nonzero statuses before/after
+the synchronous commit, with no clean shutdown. These are isolated
+test hooks, not simulated power loss or hardware corruption.
+
+Functional CI verifies rejection without exposing an address, latch,
+restart, unchanged committed cursors before commit, increment after
+successful commit without returning an address, unchanged balance
+and exact UTXO set, and real spending after recovery. Mock BDB unit
+test forces duplicate child insertion after a preceding successful
+write, verifies rollback and successful retry; structural loader tests
+cover missing children, duplicate commitments, invalid counters and
+missing downgrade marker. Existing old backup and passphrase recovery
+regressions remain enabled.
+
+Outstanding: actual older-release binary downgrade and salvage,
+on-disk missing/altered-record fixtures, migration of 180700/1/2,
+authenticated cursor rollback resistance, failure to persist the
+recovery marker, physical storage faults and external security audit.
+No wallet schema, derivation or consensus change. No mainnet activation.

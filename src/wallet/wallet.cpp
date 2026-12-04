@@ -596,7 +596,13 @@ bool CWallet::TopUpPQPool(uint32_t external, uint32_t internal, uint32_t target,
     if (fPQStateLoaded && children.empty() && next[0] == nPQNext[0] &&
         next[1] == nPQNext[1] && pending == fPQRescanRequired) return true;
     const std::vector<uint32_t> state{next[0], next[1], ends[0], ends[1], pending ? 1u : 0u};
-    if (!CWalletDB(*dbw).WritePQState(state, children)) return false;
+    if (!CWalletDB(*dbw).WritePQState(state, children)) {
+        // A database error (including uncertain commit outcome) must not
+        // allow a second issuance using potentially stale in-memory state.
+        fPQStateError = true;
+        LogPrintf("PQ keypool state write failed; restart wallet before further issuance\n");
+        return false;
+    }
     for (const auto& child : children)
         if (!LoadPQChild(child.first, child.second)) throw std::runtime_error("Inconsistent PQ child after commit");
     nPQNext[0] = next[0]; nPQNext[1] = next[1];
@@ -1344,9 +1350,22 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose)
     LogPrintf("AddToWallet %s  %s%s\n", wtxIn.GetHash().ToString(), (fInsertedNew ? "new" : ""), (fUpdated ? "update" : ""));
 
     // Write to disk
-    if (fInsertedNew || fUpdated)
-        if (!walletdb.WriteTx(wtx))
+    if (fInsertedNew || fUpdated) {
+        if (!walletdb.WriteTx(wtx)) {
+            if (HasPQKeys()) {
+                fPQStateError = true;
+                fPQRescanRequired = true;
+                // Preserve pending recovery if the database can still be
+                // written. If not, the operator must restore/rescan.
+                if (fPQStateLoaded) {
+                    const std::vector<uint32_t> state{nPQNext[0], nPQNext[1], nPQDerived[0], nPQDerived[1], 1};
+                    if (!walletdb.WritePQState(state, {}))
+                        LogPrintf("PQ wallet transaction and recovery marker write failed; restore or rescan from backup\n");
+                }
+            }
             return false;
+        }
+    }
 
     // Break debit/credit balance caches:
     wtx.MarkDirty();
@@ -2080,7 +2099,12 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, CBlock
                 }
                 for (size_t posInBlock = 0; posInBlock < block.vtx.size(); ++posInBlock) {
                     AddToWalletIfInvolvingMe(block.vtx[posInBlock], pindex, posInBlock, fUpdate);
+                    if (fPQStateError) {
+                        ret = pindex;
+                        break;
+                    }
                 }
+                if (fPQStateError) break;
             } else {
                 ret = pindex;
             }
