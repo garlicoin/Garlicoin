@@ -8,6 +8,10 @@ on:
         description: Existing release tag to build and publish
         required: true
         type: string
+      validation_run_id:
+        description: Optional existing exact-tag validation run ID (reuse instead of dispatch)
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -83,30 +87,52 @@ jobs:
           echo "ASSET_VERSION=$ASSET_VERSION" >> "$GITHUB_ENV"
           echo "PRERELEASE=$PRERELEASE" >> "$GITHUB_ENV"
 
-      - name: Dispatch exact-tag release validation
+      - name: Select or dispatch exact-tag release validation
         env:
           GH_TOKEN: ${{ github.token }}
+          REQUESTED_RUN_ID: ${{ inputs.validation_run_id }}
         shell: bash
         run: |
           set -euo pipefail
-          gh workflow run release-validation-ci.yml --ref "$RELEASE_TAG"
 
-          RUN_ID=""
-          for attempt in $(seq 1 60); do
-            RUN_ID="$(gh run list \
+          matching_runs() {
+            gh run list \
               --workflow release-validation-ci.yml \
               --event workflow_dispatch \
-              --limit 30 \
+              --limit 100 \
               --json databaseId,headBranch,headSha \
-              --jq ".[] | select(.headBranch == \"$RELEASE_TAG\" and .headSha == \"$TARGET_SHA\") | .databaseId" \
-              | head -n1)"
-            if [ -n "$RUN_ID" ]; then
-              break
-            fi
-            sleep 2
-          done
+              --jq ".[] | select(.headBranch == \"$RELEASE_TAG\" and .headSha == \"$TARGET_SHA\") | .databaseId"
+          }
+
+          if [ -n "$REQUESTED_RUN_ID" ]; then
+            [[ "$REQUESTED_RUN_ID" =~ ^[0-9]+$ ]]
+            RUN_ID="$REQUESTED_RUN_ID"
+          else
+            # Snapshot existing IDs before dispatch; GitHub may briefly return
+            # stale results while the newly dispatched run becomes visible.
+            previous="$(matching_runs)"
+            baseline="$(printf '%s\n' "$previous" | sort -n | tail -n1)"
+            baseline="${baseline:-0}"
+            gh workflow run release-validation-ci.yml --ref "$RELEASE_TAG"
+
+            RUN_ID=""
+            for attempt in $(seq 1 60); do
+              if candidates="$(matching_runs)"; then
+                RUN_ID="$(printf '%s\n' "$candidates" | awk -v baseline="$baseline" '$1 > baseline' | sort -n | tail -n1)"
+                if [ -n "$RUN_ID" ]; then
+                  break
+                fi
+              fi
+              sleep 5
+            done
+          fi
 
           test -n "$RUN_ID"
+          # Apply the same identity checks to dispatched and explicitly reused runs.
+          run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")"
+          jq -e --arg tag "$RELEASE_TAG" --arg sha "$TARGET_SHA" \
+            '.path == ".github/workflows/release-validation-ci.yml" and .event == "workflow_dispatch" and .head_branch == $tag and .head_sha == $sha' \
+            <<< "$run_json" >/dev/null
           echo "RELEASE_RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
           echo "Release validation run: $RUN_ID"
 
@@ -114,7 +140,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: gh run watch "$RELEASE_RUN_ID" --exit-status
+        run: |
+          set -euo pipefail
+          errors=0
+          while true; do
+            if run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN_ID")"; then
+              errors=0
+              status="$(jq -er '.status' <<< "$run_json")"
+              if [ "$status" = completed ]; then
+                conclusion="$(jq -er '.conclusion' <<< "$run_json")"
+                echo "Release validation conclusion: $conclusion"
+                test "$conclusion" = success
+                break
+              fi
+              echo "Release validation status: $status"
+            else
+              errors=$((errors + 1))
+              echo "GitHub API request failed ($errors consecutive errors); retrying" >&2
+              test "$errors" -lt 10
+            fi
+            sleep 20
+          done
 
       - name: Download Linux release artifacts
         env:
