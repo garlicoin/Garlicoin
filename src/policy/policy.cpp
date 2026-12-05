@@ -8,6 +8,7 @@
 #include <policy/policy.h>
 
 #include <consensus/validation.h>
+#include <crypto/mldsa.h>
 #include <validation.h>
 #include <coins.h>
 #include <tinyformat.h>
@@ -15,7 +16,7 @@
 #include <utilstrencodings.h>
 
 
-CAmount GetDustThreshold(const CTxOut& txout, const CFeeRate& dustRelayFeeIn)
+CAmount GetDustThreshold(const CTxOut& txout, const CFeeRate& dustRelayFeeIn, bool pqActive)
 {
     // "Dust" is defined in terms of dustRelayFee,
     // which has units satoshis-per-kilobyte.
@@ -46,15 +47,21 @@ CAmount GetDustThreshold(const CTxOut& txout, const CFeeRate& dustRelayFeeIn)
         nSize += (32 + 4 + 1 + 107 + 4); // the 148 mentioned above
     }
 
-    return dustRelayFeeIn.GetFee(nSize);
+    const CAmount legacy = dustRelayFeeIn.GetFee(nSize);
+    if (!pqActive || !IsMLDSA65Script(txout.scriptPubKey)) return legacy;
+    // Native input: 41 base bytes, two witness items with CompactSize lengths.
+    const int64_t spendWeight = 4 * 41 + 1 + 3 + mldsa65::SIGNATURE_SIZE + 3 + mldsa65::PUBLIC_KEY_SIZE;
+    const int64_t bytes = GetSerializeSize(txout, SER_DISK, 0) +
+                          GetVirtualTransactionSize(spendWeight, MLDSA65_SIGOP_COST);
+    return std::max(legacy, dustRelayFeeIn.GetFee(bytes));
 }
 
-bool IsDust(const CTxOut& txout, const CFeeRate& dustRelayFeeIn)
+bool IsDust(const CTxOut& txout, const CFeeRate& dustRelayFeeIn, bool pqActive)
 {
-    return (txout.nValue < GetDustThreshold(txout, dustRelayFeeIn));
+    return (txout.nValue < GetDustThreshold(txout, dustRelayFeeIn, pqActive));
 }
 
-bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled)
+bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool witnessEnabled, bool pqActive)
 {
     std::vector<std::vector<unsigned char> > vSolutions;
     if (!Solver(scriptPubKey, whichType, vSolutions))
@@ -76,10 +83,14 @@ bool IsStandard(const CScript& scriptPubKey, txnouttype& whichType, const bool w
     else if (!witnessEnabled && (whichType == TX_WITNESS_V0_KEYHASH || whichType == TX_WITNESS_V0_SCRIPTHASH))
         return false;
 
-    return whichType != TX_NONSTANDARD && whichType != TX_WITNESS_UNKNOWN;
+    // Keep unknown witness versions nonstandard, except the exact native
+    // ML-DSA-65 program when next-block consensus enforcement is active.
+    if (whichType == TX_WITNESS_UNKNOWN)
+        return witnessEnabled && pqActive && IsMLDSA65Script(scriptPubKey);
+    return whichType != TX_NONSTANDARD;
 }
 
-bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled)
+bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnessEnabled, bool pqActive)
 {
     if (tx.nVersion > CTransaction::MAX_STANDARD_VERSION || tx.nVersion < 1) {
         reason = "version";
@@ -118,7 +129,7 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
     unsigned int nDataOut = 0;
     txnouttype whichType;
     for (const CTxOut& txout : tx.vout) {
-        if (!::IsStandard(txout.scriptPubKey, whichType, witnessEnabled)) {
+        if (!::IsStandard(txout.scriptPubKey, whichType, witnessEnabled, pqActive)) {
             reason = "scriptpubkey";
             return false;
         }
@@ -128,7 +139,7 @@ bool IsStandardTx(const CTransaction& tx, std::string& reason, const bool witnes
         else if ((whichType == TX_MULTISIG) && (!fIsBareMultisigStd)) {
             reason = "bare-multisig";
             return false;
-        } else if (IsDust(txout, ::dustRelayFee)) {
+        } else if (IsDust(txout, ::dustRelayFee, pqActive)) {
             reason = "dust";
             return false;
         }

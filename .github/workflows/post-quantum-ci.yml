@@ -2,9 +2,9 @@ name: Post-Quantum Research CI
 
 on:
   push:
-    branches: [research/ml-dsa-65]
+    branches: [research/ml-dsa-65, research/mldsa65-mainnet-policy]
   pull_request:
-    branches: [research/ml-dsa-65]
+    branches: [research/ml-dsa-65, research/mldsa65-mainnet-policy, release/v0.18.7-rc1]
   workflow_dispatch:
 
 permissions:
@@ -199,6 +199,20 @@ jobs:
           export GRLC_PQ_CONSENSUS_LIB="$PWD/src/.libs/libbitcoinconsensus.so"
           testdir="$RUNNER_TEMP/grlc-pq-regtest"
           if ! python test/functional/feature_mldsa65_regtest.py --srcdir="$PWD/src" --tmpdir="$testdir"; then
+            if [ -d "$testdir" ]; then
+              python test/functional/combine_logs.py "$testdir" || true
+            fi
+            exit 1
+          fi
+
+      - name: Strict standardness PQ relay and dust policy
+        if: matrix.label == 'linux-x86_64'
+        env:
+          GARLICOIN_SCRYPT: '1'
+        run: |
+          set -euo pipefail
+          testdir="$RUNNER_TEMP/grlc-pq-strict-policy"
+          if ! python test/functional/feature_mldsa65_standard_policy.py --srcdir="$PWD/src" --tmpdir="$testdir"; then
             if [ -d "$testdir" ]; then
               python test/functional/combine_logs.py "$testdir" || true
             fi

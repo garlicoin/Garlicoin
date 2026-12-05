@@ -3115,17 +3115,13 @@ OutputType CWallet::TransactionChangeType(OutputType change_type, const std::vec
     return g_address_type;
 }
 
-// The production relay dust policy is unchanged. For opt-in wallet
-// transactions, avoid creating outputs whose provisional verification cost
-// makes their future spend uneconomical even at the current discard rate.
+// Match the PQ relay dust floor even if the wallet discard rate is lower.
+// Retain the existing legacy-output behavior.
 static CAmount WalletDustThreshold(const CTxOut& out, const CFeeRate& rate, bool pqExperiment)
 {
-    const CAmount legacy = GetDustThreshold(out, rate);
-    if (!pqExperiment || !IsMLDSA65Script(out.scriptPubKey)) return legacy;
-    const int64_t spendWeight = 4 * 41 + 1 + 3 + mldsa65::SIGNATURE_SIZE + 3 + mldsa65::PUBLIC_KEY_SIZE;
-    const int64_t bytes = GetSerializeSize(out, SER_DISK, 0) +
-                          GetVirtualTransactionSize(spendWeight, MLDSA65_SIGOP_COST);
-    return std::max(legacy, rate.GetFee(bytes));
+    const CAmount threshold = GetDustThreshold(out, rate, pqExperiment);
+    if (!pqExperiment || !IsMLDSA65Script(out.scriptPubKey)) return threshold;
+    return std::max(threshold, GetDustThreshold(out, ::dustRelayFee, true));
 }
 
 bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletTx& wtxNew, CReserveKey& reservekey, CAmount& nFeeRet,

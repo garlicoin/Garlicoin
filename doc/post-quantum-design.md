@@ -785,3 +785,17 @@ lead time. Test the final activated rules and disabled-client upgrade
 on disposable data. The mainnet deployment, actual mainnet wallet
 migration and production security validation are NOT approved or proven
 by this preparation. No change to master or release version.
+
+## Activation-aware standard relay follow-up (mainnet remains disabled)
+
+Strict policy admits only native witness v1/32 outputs when witness and the
+next-block ML-DSA-65 rules are active. Other unknown witness programs remain
+nonstandard. The wallet still requires confirmed activation before creating
+PQ payments. PQ dust uses the existing conservative 1000-sigop spend-cost
+estimate in both wallet and relay; legacy thresholds are unchanged. Wallet
+PQ change must satisfy the relay dust floor as well as the discard rate.
+The strict-policy regtest uses -acceptnonstdtxn=0 on both nodes, with native
+funding, relay, boundary rewind, dust, signed spend and automatic change.
+No activation height or consensus semantics are changed. This does not
+establish full production readiness; final activation and resource review
+remain required.
