@@ -1,4 +1,4 @@
-Garlicoin Core 0.18.7-rc1 release notes
+Garlicoin Core 0.18.7-rc2 release notes
 =====================================
 
 **Experimental release candidate — not a stable release.**
@@ -12,8 +12,23 @@ No activation height has been selected. Existing mainnet consensus rules
 remain in force. New post-quantum addresses and spending are not enabled
 on mainnet. Do not send funds to experimental witness outputs.
 
-Changes
--------
+Changes since RC1
+-----------------
+
+- Recognizes native witness v1/32 ML-DSA-65 outputs as standard only
+  when the next block enforces the new signature rules. Other unknown
+  witness versions and lengths remain nonstandard.
+- Uses a shared conservative PQ dust calculation in relay and wallet
+  policy, including the relay dust floor for automatic PQ change.
+- Adds strict-standardness two-node regtest coverage for funding,
+  P2P relay, dust rejection, activation-boundary reorgs, signed spending
+  and automatic PQ change. Research CI passed all five jobs for the
+  policy follow-up (run 47532444913).
+- Includes the release publisher fix from master (#88).
+- No changes to the ML-DSA-65 consensus rules or activation height.
+
+Changes inherited from RC1
+--------------------------
 
 - Adds ML-DSA-65 research support using the pinned OpenSSL 3.5.9 dependency,
   Bech32m witness address handling and opt-in regtest validation.
