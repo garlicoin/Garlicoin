@@ -96,8 +96,18 @@ class MLDSA65StandardPolicy(BitcoinTestFramework):
         assert_raises_rpc_error(-26, "dust", sender.sendrawtransaction, dust.serialize().hex(), True)
         assert_equal(sender.getrawmempool(), [])
 
-        funding_id = sender.sendtoaddress(destination, 20)
-        funding_hex = sender.gettransaction(funding_id)["hex"]
+        # Use a signed, final funding transaction, not sendtoaddress:
+        # the latter sets a height-based anti-fee-sniping locktime which
+        # can independently evict the tx when tip 105 rewinds to 104.
+        # Keep the ordinary legacy change and a realistic explicit fee.
+        raw = sender.createrawtransaction([{"txid": first, "vout": 0}],
+                                         {destination: 20, legacy: Decimal("29.99")}, 0)
+        signed = sender.signrawtransaction(raw)
+        assert_equal(signed["complete"], True)
+        funding_hex = signed["hex"]
+        assert_equal(sender.decoderawtransaction(funding_hex)["locktime"], 0)
+        funding_id = sender.sendrawtransaction(funding_hex)
+        assert funding_id in sender.getrawmempool()
         wait_until(lambda: funding_id in receiver.getrawmempool(), timeout=60)
         # Rewind across the activation boundary: next-block policy remains
         # active at tip 104, but both mempools must evict funding at tip 103.
