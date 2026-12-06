@@ -4,7 +4,7 @@ on:
   push:
     branches: [research/ml-dsa-65, research/mldsa65-mainnet-policy, prepare/v0.18.7]
   pull_request:
-    branches: [research/ml-dsa-65, research/mldsa65-mainnet-policy, release/v0.18.7-rc1]
+    branches: [master, research/ml-dsa-65, research/mldsa65-mainnet-policy, release/v0.18.7-rc1]
   workflow_dispatch:
 
 permissions:

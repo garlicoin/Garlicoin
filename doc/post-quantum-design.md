@@ -811,3 +811,20 @@ activation and witness enforcement. The pinned dependency is now OpenSSL
 pending measured resource review; no new consensus limits are introduced.
 Publication remains gated on final validation, miner readiness and the
 outstanding security review and UTXO checks. No independent audit is claimed.
+
+## Final wallet compatibility — explicit PQ initialization
+
+Ordinary unlock, legacy keypool refill and legacy transaction creation must
+not initialize PQ keys or migrate the wallet format. Existing wallets with
+PQ records attempt recovery on unlock; a recovery failure is logged and
+shown as a GUI warning, not treated as an incorrect passphrase. PQ inputs
+are excluded from automatic transaction selection until recovery succeeds;
+explicit PQ input selection, signing and issuance fail closed. Legacy
+payments, including payments to an already active external PQ address,
+do not require the sender to initialize PQ. A backup with no PQ records
+requires an explicit recoverpqkeys call or first PQ address request to
+recover old PQ outputs. The derivation root is the wallet encryption
+master key, not the legacy HD seed. Initial PQ recovery still needs the
+complete block history; refuse initialization before persisting new PQ
+records when required pruned blocks are missing. Previously initialized
+wallets retain the existing recovery and durable-counter rules.

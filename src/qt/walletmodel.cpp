@@ -395,13 +395,11 @@ bool WalletModel::setWalletLocked(bool locked, const SecureString &passPhrase, Q
     }
     else
     {
-        // Use the same automatic recovery path as walletpassphrase.
+        // Ordinary unlock must succeed independently of PQ recovery.
         LOCK2(cs_main, wallet->cs_wallet);
         if (!wallet->Unlock(passPhrase)) return false;
-        if (!wallet->RecoverPQAutomatically()) {
-            wallet->Lock();
-            if (error) *error = tr("Automatic post-quantum wallet recovery failed. Complete block history and a working cryptographic backend are required.");
-            return false;
+        if (!wallet->RecoverPQIfInitialized() && error) {
+            *error = tr("Post-quantum wallet recovery failed. Ordinary wallet operations remain available. Post-quantum operations require successful recovery and complete block history.");
         }
         return true;
     }
