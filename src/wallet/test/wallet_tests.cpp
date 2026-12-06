@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include <chain.h>
 #include <consensus/validation.h>
 #include <rpc/server.h>
 #include <test/test_bitcoin.h>

@@ -399,7 +399,7 @@ bool WalletModel::setWalletLocked(bool locked, const SecureString &passPhrase, Q
         LOCK2(cs_main, wallet->cs_wallet);
         if (!wallet->Unlock(passPhrase)) return false;
         if (!wallet->RecoverPQIfInitialized() && error) {
-            *error = tr("Post-quantum wallet recovery failed. Ordinary wallet operations remain available. Post-quantum operations require successful recovery and complete block history.");
+            *error = tr("Post-quantum wallet recovery failed. Ordinary wallet operations remain available. Post-quantum operations require successful recovery and available block history from activation.");
         }
         return true;
     }

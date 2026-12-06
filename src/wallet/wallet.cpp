@@ -669,7 +669,11 @@ bool CWallet::PQRecoveryRangeAvailable(const CBlockIndex* tip, const CBlockIndex
 {
     if (!start) return false;
     for (const CBlockIndex* index = tip; index && index->nHeight >= start->nHeight; index = index->pprev) {
-        if (!(index->nStatus & BLOCK_HAVE_DATA)) return false;
+        if (!(index->nStatus & BLOCK_HAVE_DATA)) {
+            LogPrintf("ML-DSA-65 recovery requires missing block %d (scan starts at %d)\n",
+                      index->nHeight, start->nHeight);
+            return false;
+        }
         if (index == start) return true;
     }
     return false;
