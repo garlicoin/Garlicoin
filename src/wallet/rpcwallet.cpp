@@ -179,16 +179,17 @@ static UniValue recoverpqkeys(const JSONRPCRequest& request)
 {
     CWallet* const wallet = GetWalletForJSONRPCRequest(request);
     if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
-    if (request.fHelp || request.params.size() != 1)
-        throw std::runtime_error("recoverpqkeys count\nRequires confirmed activation and an encrypted, unlocked wallet. Optional advanced operation: extend lookahead to count per branch (maximum 100000) and rescan if expanded. Existing PQ wallets recover automatically on unlock. For a backup without PQ records, explicitly call recoverpqkeys or request a PQ address. Old random keys require their original backup.");
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
+        throw std::runtime_error("recoverpqkeys count ( full_history )\nRequires confirmed activation and an encrypted, unlocked wallet. Extend lookahead to count per branch (maximum 100000) and rescan if expanded. By default scan from PQ activation. Set full_history=true to explicitly scan from genesis for unusual manually constructed pre-activation payments (not protected by PQ rules before activation). This requires all blocks and forces a rescan even if the pool is already initialized. Existing PQ wallets recover automatically on unlock. For a backup without PQ records, explicitly call recoverpqkeys or request a PQ address. Old random keys require their original backup.");
     LOCK2(cs_main, wallet->cs_wallet);
     EnsurePQWalletActive(wallet, true);
     const int64_t count = request.params[0].get_int64();
     const uint32_t before = wallet->GetPQNextIndex();
     if (count < 1 || count > CWallet::PQ_MAX_LOOKAHEAD)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid PQ lookahead size");
-    if (!wallet->RecoverPQAutomatically(static_cast<uint32_t>(count)))
-        throw JSONRPCError(RPC_WALLET_ERROR, "PQ recovery failed; complete block history and a working crypto backend are required");
+    const bool fullHistory = !request.params[1].isNull() && request.params[1].get_bool();
+    if (!wallet->RecoverPQAutomatically(static_cast<uint32_t>(count), fullHistory))
+        throw JSONRPCError(RPC_WALLET_ERROR, "PQ recovery failed; required block history and a working crypto backend are required");
     UniValue out(UniValue::VOBJ);
     out.pushKV("next_index", static_cast<int64_t>(wallet->GetPQNextIndex()));
     out.pushKV("restored", static_cast<int64_t>(wallet->GetPQNextIndex() - before));
@@ -3705,7 +3706,7 @@ static const CRPCCommand commands[] =
     { "wallet",             "getbalance",               &getbalance,               {"account","minconf","include_watchonly"} },
     { "wallet",             "getnewaddress",            &getnewaddress,            {"account","address_type"} },
     { "wallet",             "getpqaddressinfo",         &getpqaddressinfo,         {"address"} },
-    { "wallet",             "recoverpqkeys",            &recoverpqkeys,            {"count"} },
+    { "wallet",             "recoverpqkeys",            &recoverpqkeys,            {"count", "full_history"} },
     { "wallet",             "signpqrawtransaction",     &signpqrawtransaction,     {"hexstring"} },
     { "wallet",             "getrawchangeaddress",      &getrawchangeaddress,      {"address_type"} },
     { "wallet",             "getreceivedbyaccount",     &getreceivedbyaccount,     {"account","minconf"} },

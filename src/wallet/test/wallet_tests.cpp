@@ -701,6 +701,43 @@ BOOST_FIXTURE_TEST_CASE(ListCoins, ListCoinsTestingSetup)
     BOOST_CHECK_EQUAL(list.begin()->second.size(), 2);
 }
 
+BOOST_AUTO_TEST_CASE(pq_recovery_scan_range)
+{
+    // A chain with genuinely absent pre-activation block data in the
+    // synthetic block index. Recovery uses the inclusive activation block.
+    CBlockIndex blocks[8];
+    for (int i = 0; i < 8; ++i) {
+        blocks[i].nHeight = i;
+        blocks[i].pprev = i ? &blocks[i - 1] : nullptr;
+        blocks[i].nStatus = i >= 5 ? BLOCK_HAVE_DATA : 0;
+        blocks[i].BuildSkip();
+    }
+    CBlockIndex* const tip = &blocks[7];
+    BOOST_CHECK(CWallet::PQRecoveryStart(nullptr, 5, false) == nullptr);
+    BOOST_CHECK(CWallet::PQRecoveryStart(tip, -1, false) == nullptr);
+    BOOST_CHECK(CWallet::PQRecoveryStart(&blocks[4], 5, false) == nullptr);
+    BOOST_CHECK(CWallet::PQRecoveryStart(&blocks[5], 5, false) == &blocks[5]);
+    BOOST_CHECK(CWallet::PQRecoveryStart(tip, 5, false) == &blocks[5]);
+    BOOST_CHECK(CWallet::PQRecoveryStart(tip, 5, true) == &blocks[0]);
+    BOOST_CHECK(CWallet::PQRecoveryRangeAvailable(tip, &blocks[5]));
+    BOOST_CHECK(!CWallet::PQRecoveryRangeAvailable(tip, &blocks[0]));
+    blocks[5].nStatus = 0;
+    BOOST_CHECK(!CWallet::PQRecoveryRangeAvailable(tip, &blocks[5]));
+    blocks[5].nStatus = BLOCK_HAVE_DATA;
+    blocks[6].nStatus = 0;
+    BOOST_CHECK(!CWallet::PQRecoveryRangeAvailable(tip, &blocks[5]));
+    blocks[6].nStatus = BLOCK_HAVE_DATA;
+    blocks[7].nStatus = 0;
+    BOOST_CHECK(!CWallet::PQRecoveryRangeAvailable(tip, &blocks[5]));
+    for (auto& index : blocks) index.nStatus = BLOCK_HAVE_DATA;
+    BOOST_CHECK(CWallet::PQRecoveryRangeAvailable(tip, &blocks[0]));
+    BOOST_CHECK(!CWallet::PQRecoveryRangeAvailable(tip, nullptr));
+    CBlockIndex unrelated;
+    unrelated.nHeight = 5;
+    unrelated.nStatus = BLOCK_HAVE_DATA;
+    BOOST_CHECK(!CWallet::PQRecoveryRangeAvailable(tip, &unrelated));
+}
+
 BOOST_AUTO_TEST_CASE(pq_database_atomicity_and_structure)
 {
     // Use real Berkeley DB operations against the fixture's isolated

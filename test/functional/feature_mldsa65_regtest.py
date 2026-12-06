@@ -554,7 +554,15 @@ class MLDSA65Regtest(BitcoinTestFramework):
         activated.keypoolrefill(80)
         assert_equal(activated.getwalletinfo()["walletversion"], ordinary_version)
         assert_equal(activated.getwalletinfo()["pq_keypoolsize"], 0)
+        debug_log = os.path.join(self.options.tmpdir, "node0", "regtest", "debug.log")
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(0, os.SEEK_END)
+            log_offset = log.tell()
         address = activated.getnewaddress("", "mldsa65")
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(log_offset)
+            scan_log = log.read()
+        assert "ML-DSA-65 recovery scan: blocks %d through %d (full history: 0)" % (HEIGHT, activated.getblockcount()) in scan_log
         assert address.startswith("rgrlc1p")
         assert_equal(activated.getpqaddressinfo(address)["known"], True)
         assert_equal(activated.validateaddress(address)["isvalid"], True)
@@ -708,6 +716,19 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert_equal(activated.getwalletinfo()["pq_keypoolsize"], 0)
         assert_equal(activated.getpqaddressinfo(address)["known"], False)
         activated.recoverpqkeys(80)
+        # Explicit historical recovery forces a genesis scan, even with
+        # a fully initialized pool. Verify the range and unchanged cursors.
+        recovered_index = activated.getwalletinfo()["pq_next_index"]
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(0, os.SEEK_END)
+            log_offset = log.tell()
+        activated.recoverpqkeys(80, True)
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(log_offset)
+            scan_log = log.read()
+        assert "ML-DSA-65 recovery scan: blocks 0 through %d (full history: 1)" % activated.getblockcount() in scan_log
+        assert_equal(activated.getwalletinfo()["pq_next_index"], recovered_index)
+        self.log.info("PQ recovery scans from activation by default, full history only on explicit request")
         # The old backup cannot infer the unused change_rpc issuance if
         # no later change was used; the funded high-water marks are sufficient.
         assert activated.getwalletinfo()["pq_next_index"] <= funded_next

@@ -957,7 +957,11 @@ public:
     // Ordinary wallet operations never initialize PQ implicitly. Existing PQ
     // wallets are recovered opportunistically; a failure is local to PQ.
     bool RecoverPQIfInitialized(uint32_t requested = 0);
-    bool RecoverPQAutomatically(uint32_t requested = 0);
+    // Normal PQ issuance is gated on confirmed activation. Earlier,
+    // manually constructed payments need an explicit full-history scan.
+    static CBlockIndex* PQRecoveryStart(CBlockIndex* tip, int activationHeight, bool fullHistory);
+    static bool PQRecoveryRangeAvailable(const CBlockIndex* tip, const CBlockIndex* start);
+    bool RecoverPQAutomatically(uint32_t requested = 0, bool fullHistory = false);
     bool ValidPQIndex() const;
     uint32_t GetPQNextIndex() const;
     uint32_t GetPQBranchIndex(bool internal) const;

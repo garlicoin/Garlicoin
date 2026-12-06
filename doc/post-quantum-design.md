@@ -824,7 +824,24 @@ payments, including payments to an already active external PQ address,
 do not require the sender to initialize PQ. A backup with no PQ records
 requires an explicit recoverpqkeys call or first PQ address request to
 recover old PQ outputs. The derivation root is the wallet encryption
-master key, not the legacy HD seed. Initial PQ recovery still needs the
-complete block history; refuse initialization before persisting new PQ
+master key, not the legacy HD seed. Initial PQ recovery needs the
+activation-era block history; refuse initialization before persisting new PQ
 records when required pruned blocks are missing. Previously initialized
 wallets retain the existing recovery and durable-counter rules.
+
+## Final PQ recovery scan range
+
+Normal initial recovery, pool expansion and backup discovery scan from the
+configured activation block (inclusive) to the current tip, plus mempool,
+repeating if the lookahead grows. The native PQ address issuance/payment
+guards require confirmed activation. Earlier manually constructed v1/32
+outputs can exist by consensus and were not protected by ML-DSA-65 before
+activation; do not assume there are no such outputs. Ordinary recovery
+does not discover them unless already recorded by the wallet. For this
+unsupported early-payment case, recoverpqkeys count true explicitly scans
+from genesis, even if the pool has no pending recovery. It requires the
+complete chain and should be repeated if interrupted. Ordinary recovery
+requires only activation-era blocks. A pruned node that has retained those
+blocks can initialize PQ; once required activation-era blocks are pruned,
+a wallet requiring historical recovery needs the missing history restored.
+This changes wallet scan scope only, not consensus or the signature domain.

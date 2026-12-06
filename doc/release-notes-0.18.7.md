@@ -28,7 +28,12 @@ Wallet and RPC
   creation or recovery. Existing PQ wallets recover automatically on unlock.
   If recovery fails, ordinary wallet operations remain available while PQ
   spending and address creation require successful recovery. PQ recovery
-  may require complete block history; pruned nodes may lack that history.
+  normally scans from the activation block (inclusive), not genesis.
+  Pruned nodes can initialize or recover PQ if every block from activation
+  is still available. If required blocks are missing, recovery fails.
+  Unusual manually constructed pre-activation payments are not covered by
+  default recovery and were not protected by PQ consensus before activation;
+  recoverpqkeys count true explicitly scans from genesis with full history.
   Automatic PQ change is used for applicable transactions.
 - Activation-aware relay, dust and signature validation. Other unknown
   witness versions and lengths remain nonstandard.
