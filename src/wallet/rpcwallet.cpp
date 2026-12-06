@@ -197,7 +197,7 @@ static UniValue recoverpqkeys(const JSONRPCRequest& request)
     UniValue out(UniValue::VOBJ);
     out.pushKV("next_index", static_cast<int64_t>(wallet->GetPQNextIndex()));
     out.pushKV("restored", static_cast<int64_t>(wallet->GetPQNextIndex() - before));
-    out.pushKV("rescan_required", false);
+    out.pushKV("rescan_required", wallet->PQNeedsRecovery());
     return out;
 }
 

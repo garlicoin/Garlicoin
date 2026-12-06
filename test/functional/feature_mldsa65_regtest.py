@@ -577,6 +577,17 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert_equal(activated.getwalletinfo()["pq_next_external"], 1)
         assert_equal(activated.getwalletinfo()["pq_next_internal"], 0)
         assert_equal(activated.getwalletinfo()["pq_next_index"], 1)
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(0, os.SEEK_END)
+            log_offset = log.tell()
+        activated.walletlock()
+        activated.walletpassphrase(passphrase, 600)
+        activated.keypoolrefill(80)
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(log_offset)
+            scan_log = log.read()
+        assert "ML-DSA-65 recovery scan:" not in scan_log
+        assert_equal(activated.getwalletinfo()["pq_recovery_required"], False)
         assert_raises_rpc_error(-4, "backupwallet", activated.dumpwallet,
                                 os.path.join(self.options.tmpdir, "unsupported-pq-dump.txt"))
         assert activated.validateaddress(legacy_address)["isvalid"]

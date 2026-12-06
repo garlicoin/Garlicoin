@@ -777,7 +777,7 @@ bool CWallet::RecoverPQKeys(uint32_t requested, bool fullHistory)
         if (ScanForWalletTransactions(start, tip, reserver, true) || IsAbortingRescan()) return false;
         {
             LOCK2(cs_main, cs_wallet);
-            if (!PQWalletActive() || IsLocked() || fPQStateError ||
+            if (!PQWalletActive() || IsLocked() || fPQStateError || IsAbortingRescan() ||
                 !chainActive.Contains(start) || !chainActive.Contains(tip)) return false;
             for (const auto& entry : mempool.infoAll()) TransactionAddedToMempool(entry.tx);
             if (fPQStateError || !TopUpPQPool(nPQNext[0], nPQNext[1], target, true)) return false;
@@ -2152,6 +2152,7 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, CBlock
 
     CBlockIndex* pindex = pindexStart;
     CBlockIndex* ret = nullptr;
+    bool reachedStop = false;
     {
         fAbortRescan = false;
         ShowProgress(_("Rescanning..."), 0); // show rescan progress in GUI as dialog or on splashscreen, if -rescan on startup
@@ -2201,6 +2202,7 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, CBlock
                 ret = pindex;
             }
             if (pindex == pindexStop) {
+                reachedStop = true;
                 break;
             }
             {
@@ -2218,6 +2220,9 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, CBlock
         }
         ShowProgress(_("Rescanning..."), 100); // hide progress dialog in GUI
     }
+    // A concurrent reorg can cause Next() to return null before a fixed
+    // endpoint. Never report a complete bounded scan in that case.
+    if (pindexStop && !reachedStop && !ret) return pindexStop;
     return ret;
 }
 

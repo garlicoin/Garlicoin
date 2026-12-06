@@ -714,6 +714,11 @@ bool WalletModel::supportsPQResearch() const
     return Params().GetConsensus().MLDSA65Height >= 0;
 }
 
+bool WalletModel::hasPQKeys() const
+{
+    return wallet->HasPQKeys();
+}
+
 OutputType WalletModel::getDefaultAddressType() const
 {
     return g_address_type;

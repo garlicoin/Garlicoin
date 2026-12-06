@@ -152,7 +152,7 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
     }
     if (ui->useMLDSA65->isChecked() && model->supportsPQResearch())
         address_type = OUTPUT_TYPE_MLDSA65;
-    if (address_type == OUTPUT_TYPE_MLDSA65 &&
+    if (address_type == OUTPUT_TYPE_MLDSA65 && !model->hasPQKeys() &&
         QMessageBox::question(this, tr("ML-DSA-65"),
             tr("If this wallet was restored from an older backup, run recoverpqkeys 1000 in the RPC console before requesting a new PQ address. Continue only if this is your current wallet or recovery is complete."),
             QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
