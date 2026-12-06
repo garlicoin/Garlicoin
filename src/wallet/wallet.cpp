@@ -430,7 +430,9 @@ bool CWallet::NewPQDestination(CTxDestination& dest, bool internal)
 bool CWallet::SignPQInput(const CTransaction& tx, unsigned int nIn, const CTxOut& prevout, SignatureData& data) const
 {
     AssertLockHeld(cs_main);
-    if (!PQWalletActive() || nIn >= tx.vin.size()) return false;
+    AssertLockHeld(cs_wallet);
+    if (!PQWalletActive() || nIn >= tx.vin.size() || fPQStateError ||
+        fPQRescanRequired || !fPQPoolVerified) return false;
     uint256 id;
     if (!GetMLDSA65Commitment(prevout.scriptPubKey, id)) return false;
     mldsa65::Key key(nullptr, EVP_PKEY_free);
@@ -647,6 +649,15 @@ void CWallet::TrackPQOutputs(const CTransaction& tx)
     }
 }
 
+bool CWallet::RecoverPQIfInitialized(uint32_t requested)
+{
+    LOCK2(cs_main, cs_wallet);
+    if (!PQWalletActive() || !HasPQKeys()) return true;
+    if (RecoverPQAutomatically(requested)) return true;
+    LogPrintf("Automatic ML-DSA-65 recovery failed; PQ operations unavailable until recovery succeeds\n");
+    return false;
+}
+
 bool CWallet::RecoverPQAutomatically(uint32_t requested)
 {
     LOCK2(cs_main, cs_wallet);
@@ -661,6 +672,12 @@ bool CWallet::RecoverPQAutomatically(uint32_t requested)
     } guard(fPQRecovering);
 
     if (!fPQStateLoaded) {
+        // Do not migrate a legacy wallet on a pruned node that cannot
+        // complete the initial recovery scan.
+        if (fPruneMode) {
+            for (const CBlockIndex* index = chainActive.Tip(); index; index = index->pprev)
+                if (!(index->nStatus & BLOCK_HAVE_DATA)) return false;
+        }
         // Preserve the original single stream by splitting even/odd indices.
         // Existing fixed-pool wallets retain all previously known keys.
         if (!TopUpPQPool((nPQNextIndex + 1) / 2, nPQNextIndex / 2, target, true)) return false;
@@ -3190,10 +3207,9 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
     {
         std::set<CInputCoin> setCoins;
         LOCK2(cs_main, cs_wallet);
-        if (PQWalletActive() && IsCrypted() && !IsLocked() && !RecoverPQAutomatically()) {
-            strFailReason = "Automatic PQ keypool recovery failed";
-            return false;
-        }
+        // Failure to recover an existing PQ pool must not prevent use of
+        // independent legacy coins. A legacy-only wallet never initializes PQ.
+        const bool pqReady = !IsLocked() && RecoverPQIfInitialized();
         {
             std::vector<COutput> vAvailableCoins;
             const auto& params = Params().GetConsensus();
@@ -3209,6 +3225,12 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                 return false;
             }
             AvailableCoins(vAvailableCoins, true, &coin_control);
+            if (!pqReady) {
+                vAvailableCoins.erase(std::remove_if(vAvailableCoins.begin(), vAvailableCoins.end(),
+                    [](const COutput& coin) {
+                        return IsMLDSA65Script(coin.tx->tx->vout[coin.i].scriptPubKey);
+                    }), vAvailableCoins.end());
+            }
 
             // Create change script that will be used if we need change
             // TODO: pass in scriptChange instead of reservekey so
@@ -3311,8 +3333,8 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                     if (!pqExperiment || !IsMLDSA65Script(coin.txout.scriptPubKey)) continue;
                     ++pqInputs;
                     const CWalletTx* prev = GetWalletTx(coin.outpoint.hash);
-                    if (!PQWalletActive() || !prev || prev->GetDepthInMainChain() < 1 || !sign) {
-                        strFailReason = "PQ inputs require confirmed coins, active regtest and wallet signing";
+                    if (!pqReady || !PQWalletActive() || !prev || prev->GetDepthInMainChain() < 1 || !sign) {
+                        strFailReason = "PQ inputs require successful recovery, confirmed coins, active ML-DSA-65 and wallet signing";
                         return false;
                     }
                 }

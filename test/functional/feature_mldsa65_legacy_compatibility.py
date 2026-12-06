@@ -116,8 +116,15 @@ class MLDSA65LegacyCompatibility(BitcoinTestFramework):
         new.node_encrypt_wallet(passphrase)
         self.start_node(0)
         connect()
+        ordinary_version = new.getwalletinfo()["walletversion"]
         new.walletpassphrase(passphrase, 600)
         new.settxfee(Decimal("0.001"))
+        assert_equal(new.getwalletinfo()["walletversion"], ordinary_version)
+        assert_equal(new.getwalletinfo()["pq_keypoolsize"], 0)
+        ordinary_txid = new.sendtoaddress(old_receive, Decimal("0.1"))
+        mine(new, new_mining, txid=ordinary_txid)
+        assert_equal(new.getwalletinfo()["walletversion"], ordinary_version)
+        assert_equal(new.getwalletinfo()["pq_keypoolsize"], 0)
         pq = new.getnewaddress("", "mldsa65")
         assert_equal(new.getpqaddressinfo(pq)["known"], True)
         assert_equal(old.validateaddress(pq)["isvalid"], False)
@@ -261,14 +268,15 @@ class MLDSA65LegacyCompatibility(BitcoinTestFramework):
         assert_raises_rpc_error(-13, "walletpassphrase", new.signmessage, old_pq_payee, message)
         assert_raises_rpc_error(-14, "incorrect", new.walletpassphrase, "wrong", 600)
         new.walletpassphrase(migration_pass, 600)
-        # Auto recovery introduces the PQ pool on the original encrypted
-        # master without changing the existing legacy HD key identity.
-        assert_equal(new.getwalletinfo()["walletversion"], 180703)
+        # A normal unlock preserves the original encrypted wallet format.
+        assert_equal(new.getwalletinfo()["walletversion"], encrypted_version)
+        assert_equal(new.getwalletinfo()["pq_keypoolsize"], 0)
         assert_equal(snapshot(new), encrypted_snapshot)
         assert_equal(address_snapshot(new, addresses), encrypted_addresses)
         assert old.verifymessage(old_pq_payee, new.signmessage(old_pq_payee, message), message)
         assert_equal(new.getwalletinfo()["pq_next_index"], 0)
         migrated_pq = new.getnewaddress("migrated-pq", "mldsa65")
+        assert_equal(new.getwalletinfo()["walletversion"], 180703)
         assert_equal(new.getpqaddressinfo(migrated_pq)["known"], True)
         self.log.info("Published 0.18.6 encrypted wallet: original passphrase, keys, HD root, UTXOs and history preserved after PQ initialization")
 

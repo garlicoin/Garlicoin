@@ -954,6 +954,9 @@ public:
     bool LoadPQPool(const std::vector<uint256>& pool);
     bool LoadPQChild(uint32_t index, const std::pair<uint256, uint256>& record);
     bool LoadPQState(const std::vector<uint32_t>& state);
+    // Ordinary wallet operations never initialize PQ implicitly. Existing PQ
+    // wallets are recovered opportunistically; a failure is local to PQ.
+    bool RecoverPQIfInitialized(uint32_t requested = 0);
     bool RecoverPQAutomatically(uint32_t requested = 0);
     bool ValidPQIndex() const;
     uint32_t GetPQNextIndex() const;

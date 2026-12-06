@@ -180,7 +180,7 @@ static UniValue recoverpqkeys(const JSONRPCRequest& request)
     CWallet* const wallet = GetWalletForJSONRPCRequest(request);
     if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
     if (request.fHelp || request.params.size() != 1)
-        throw std::runtime_error("recoverpqkeys count\nRequires confirmed activation and an encrypted, unlocked wallet. Optional advanced operation: extend lookahead to count per branch (maximum 100000) and rescan if expanded. Ordinary recovery is automatic on unlock. Old random keys require their original backup.");
+        throw std::runtime_error("recoverpqkeys count\nRequires confirmed activation and an encrypted, unlocked wallet. Optional advanced operation: extend lookahead to count per branch (maximum 100000) and rescan if expanded. Existing PQ wallets recover automatically on unlock. For a backup without PQ records, explicitly call recoverpqkeys or request a PQ address. Old random keys require their original backup.");
     LOCK2(cs_main, wallet->cs_wallet);
     EnsurePQWalletActive(wallet, true);
     const int64_t count = request.params[0].get_int64();
@@ -260,7 +260,7 @@ UniValue getnewaddress(const JSONRPCRequest& request)
             "\nArguments:\n"
             "1. \"account\"        (string, optional) DEPRECATED. The account name for the address to be linked to. If not provided, the default account \"\" is used. It can also be set to the empty string \"\" to represent the default account. The account does not need to exist, it will be created if there is no account by the given name.\n"
             "2. \"address_type\"   (string, optional) The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\". Default is set by -addresstype.\n"
-            "   The explicit address_type mldsa65 requires confirmed activation and an encrypted, unlocked wallet. Keep encrypted wallet backups; deterministic recovery runs automatically on unlock.\n"
+            "   The explicit address_type mldsa65 requires confirmed activation and an encrypted, unlocked wallet. Keep encrypted wallet backups; existing PQ wallets recover automatically on unlock. First PQ use initializes the pool.\n"
             "\nResult:\n"
             "\"address\"    (string) The new garlicoin address\n"
             "\nExamples:\n"
@@ -2426,9 +2426,8 @@ UniValue keypoolrefill(const JSONRPCRequest& request)
     }
 
     EnsureWalletIsUnlocked(pwallet);
-    if (pwallet->PQWalletActive() && pwallet->IsCrypted() &&
-        !pwallet->RecoverPQAutomatically(kpSize))
-        throw JSONRPCError(RPC_WALLET_ERROR, "Error refreshing PQ keypool.");
+    // Refill the ordinary keypool even if an existing PQ pool needs recovery.
+    if (pwallet->IsCrypted()) pwallet->RecoverPQIfInitialized(kpSize);
     pwallet->TopUpKeyPool(kpSize);
 
     if (pwallet->GetKeyPoolSize() < kpSize) {
@@ -2512,10 +2511,9 @@ UniValue walletpassphrase(const JSONRPCRequest& request)
             "walletpassphrase <passphrase> <timeout>\n"
             "Stores the wallet decryption key in memory for <timeout> seconds.");
 
-    if (!pwallet->RecoverPQAutomatically()) {
-        pwallet->Lock();
-        throw JSONRPCError(RPC_WALLET_ERROR, "Automatic PQ recovery failed; complete block history and a working crypto backend are required");
-    }
+    // An ordinary unlock must not create PQ records or depend on PQ recovery.
+    // PQ address generation and spending still require successful recovery.
+    pwallet->RecoverPQIfInitialized();
     pwallet->TopUpKeyPool();
 
     pwallet->nRelockTime = GetTime() + nSleepTime;

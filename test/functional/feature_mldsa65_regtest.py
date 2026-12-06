@@ -545,8 +545,15 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert_raises_rpc_error(-13, "walletpassphrase", activated.getnewaddress, "", "mldsa65")
         early_backup = os.path.join(self.options.tmpdir, "pq-before-first-key.dat")
         activated.backupwallet(early_backup)
+        ordinary_version = activated.getwalletinfo()["walletversion"]
         activated.walletpassphrase(passphrase, 600)
+        assert_equal(activated.getwalletinfo()["walletversion"], ordinary_version)
         assert_equal(activated.getwalletinfo()["pq_next_index"], 0)
+        assert_equal(activated.getwalletinfo()["pq_keypoolsize"], 0)
+        assert_equal(activated.getwalletinfo()["pq_keypoolsize_hd_internal"], 0)
+        activated.keypoolrefill(80)
+        assert_equal(activated.getwalletinfo()["walletversion"], ordinary_version)
+        assert_equal(activated.getwalletinfo()["pq_keypoolsize"], 0)
         address = activated.getnewaddress("", "mldsa65")
         assert address.startswith("rgrlc1p")
         assert_equal(activated.getpqaddressinfo(address)["known"], True)
@@ -690,14 +697,17 @@ class MLDSA65Regtest(BitcoinTestFramework):
         late_signed = activated.signpqrawtransaction(late_raw)
         assert_equal(late_signed["complete"], True)
 
-        # Restore a real encrypted copy created before the first unlock
-        # and before ANY PQ key. No recovery RPC or manual rescan.
+        # A pre-PQ backup cannot signal previous use. Ordinary unlock
+        # leaves it unchanged; explicit recovery discovers the old keys.
         self.stop_node(0)
         shutil.copyfile(early_backup, wallet_path)
         self.start_node(0)
         assert_equal(activated.getwalletinfo()["pq_next_index"], 0)
         assert_equal(activated.getpqaddressinfo(address)["known"], False)
         activated.walletpassphrase(passphrase, 600)
+        assert_equal(activated.getwalletinfo()["pq_keypoolsize"], 0)
+        assert_equal(activated.getpqaddressinfo(address)["known"], False)
+        activated.recoverpqkeys(80)
         # The old backup cannot infer the unused change_rpc issuance if
         # no later change was used; the funded high-water marks are sufficient.
         assert activated.getwalletinfo()["pq_next_index"] <= funded_next
@@ -729,7 +739,7 @@ class MLDSA65Regtest(BitcoinTestFramework):
         recovered_spend = activated.sendtoaddress(next_address, 1)
         mined = activated.generatetoaddress(1, legacy_address, 1000000)
         assert recovered_spend in activated.getblock(mined[0])["tx"]
-        self.log.info("ML-DSA-65 automatic pre-PQ backup recovery, large gap, locked late receive, pool backup restore and spend passed")
+        self.log.info("ML-DSA-65 explicit pre-PQ backup recovery, large gap, locked late receive, automatic pool backup restore and spend passed")
 
         # Once the chain is active, local mining to a native PQ address is
         # allowed. Verify the actual coinbase output, not merely the RPC.
@@ -744,6 +754,17 @@ class MLDSA65Regtest(BitcoinTestFramework):
         # only this disposable wallet. A successful commit before a crash
         # may burn one unused index, but must never reissue it.
         activated.walletpassphrase(passphrase, 600)
+        # Prepare independent ordinary funds to prove that a latched PQ
+        # database failure cannot prevent an ordinary wallet spend.
+        legacy_source = activated.listunspent(1)[0]
+        legacy_funding = activated.createrawtransaction(
+            [{"txid": legacy_source["txid"], "vout": legacy_source["vout"]}],
+            {legacy_address: legacy_source["amount"] - Decimal("0.01")})
+        legacy_signed = activated.signpqrawtransaction(legacy_funding)
+        assert_equal(legacy_signed["complete"], True)
+        legacy_funding_id = activated.sendrawtransaction(legacy_signed["hex"], True)
+        mined = activated.generatetoaddress(1, legacy_address, 1000000)
+        assert legacy_funding_id in activated.getblock(mined[0])["tx"]
         expected = activated.getwalletinfo()["pq_next_external"]
         balance = activated.getbalance()
         coins = sorted((o["txid"], o["vout"], o["amount"]) for o in activated.listunspent(1))
@@ -754,8 +775,21 @@ class MLDSA65Regtest(BitcoinTestFramework):
             if mode.startswith("abort"):
                 assert_raises_rpc_error(-4, "Failed to persist", activated.getnewaddress, "", "mldsa65")
                 assert_equal(activated.getwalletinfo()["pq_next_external"], expected)
-                # The failure latches the wallet until restart.
+                # The failure latches PQ until restart, not ordinary unlock.
                 assert_raises_rpc_error(-4, "Failed to persist", activated.getnewaddress, "", "mldsa65")
+                activated.walletlock()
+                activated.walletpassphrase(passphrase, 600)
+                activated.keypoolrefill(80)
+                assert_raises_rpc_error(-4, "Failed to persist", activated.getnewaddress, "", "mldsa65")
+                assert_raises_rpc_error(-4, "PQ recovery failed", activated.recoverpqkeys, 80)
+                activated.settxfee(Decimal("0.001"))
+                ordinary_txid = activated.sendtoaddress(activated.getnewaddress("", "legacy"), Decimal("0.1"))
+                ordinary = activated.decoderawtransaction(activated.gettransaction(ordinary_txid)["hex"])
+                assert all(not output["scriptPubKey"]["hex"].startswith("5120") for output in ordinary["vout"])
+                mined = activated.generatetoaddress(1, legacy_address, 1000000)
+                assert ordinary_txid in activated.getblock(mined[0])["tx"]
+                balance = activated.getbalance()
+                coins = sorted((o["txid"], o["vout"], o["amount"]) for o in activated.listunspent(1))
                 self.stop_node(0)
             else:
                 try:

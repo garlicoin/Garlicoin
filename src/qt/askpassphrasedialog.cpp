@@ -171,6 +171,8 @@ void AskPassphraseDialog::accept()
         }
         else
         {
+            if (!recoveryError.isEmpty())
+                QMessageBox::warning(this, tr("Post-quantum wallet recovery"), recoveryError);
             QDialog::accept(); // Success
         }
         break;

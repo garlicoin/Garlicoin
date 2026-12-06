@@ -24,13 +24,20 @@ Wallet and RPC
 
 - Optional mldsa65 address type for getnewaddress and getrawchangeaddress.
 - New RPCs: getpqaddressinfo, recoverpqkeys and signpqrawtransaction.
-- Deterministic PQ receive/change keypools, automatic recovery on unlock and
-  automatic PQ change for applicable transactions.
+- PQ receive/change keypools are initialized only on explicit PQ address
+  creation or recovery. Existing PQ wallets recover automatically on unlock.
+  If recovery fails, ordinary wallet operations remain available while PQ
+  spending and address creation require successful recovery. PQ recovery
+  may require complete block history; pruned nodes may lack that history.
+  Automatic PQ change is used for applicable transactions.
 - Activation-aware relay, dust and signature validation. Other unknown
   witness versions and lengths remain nonstandard.
 - Back up wallet.dat before upgrading and keep recent encrypted backups.
   Wallets containing PQ records cannot be opened by 0.18.6. Recovery from
-  old backups depends on the HD seed, lookahead and available chain history.
+  old backups depends on the encrypted wallet master key, lookahead and
+  available chain history, not the legacy HD seed alone. A backup without PQ
+  records requires explicit recovery with recoverpqkeys or first PQ address
+  creation. Keep recent encrypted wallet.dat backups.
 
 Dependencies and packages
 -------------------------
