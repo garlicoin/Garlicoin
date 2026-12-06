@@ -432,10 +432,8 @@ bool CheckSequenceLocks(const CTransaction &tx, int flags, LockPoints* lp, bool 
 }
 
 // Returns the script flags which should be checked for a given block
-static unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consensus::Params& chainparams);
-
 // Mempool admission is based on the rules of the next candidate block,
-// not the current tip. The height is opt-in regtest only.
+// not the current tip. The height is fixed on mainnet and opt-in on regtest.
 static bool MLDSA65ActiveForNextBlock(const CBlockIndex* tip, const Consensus::Params& params)
 {
     return tip && params.MLDSA65Height >= 0 &&
@@ -1868,7 +1866,7 @@ public:
 // Protected by cs_main
 static ThresholdConditionCache warningcache[VERSIONBITS_NUM_BITS];
 
-static unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consensus::Params& consensusparams) {
+unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consensus::Params& consensusparams) {
     AssertLockHeld(cs_main);
 
     unsigned int flags = SCRIPT_VERIFY_NONE;
