@@ -5,6 +5,7 @@
 
 #include <script/interpreter.h>
 
+#include <crypto/mldsa.h>
 #include <crypto/ripemd160.h>
 #include <crypto/sha1.h>
 #include <crypto/sha256.h>
@@ -1245,6 +1246,37 @@ uint256 SignatureHash(const CScript& scriptCode, const CTransaction& txTo, unsig
     return ss.GetHash();
 }
 
+uint256 MLDSA65SignatureHash(const std::vector<unsigned char>& program,
+                             const CTransaction& txTo, unsigned int nIn,
+                             const CAmount& amount, const PrecomputedTransactionData* cache, bool mainnet)
+{
+    // BIP143 SIGHASH_ALL with the exact native witness output as scriptCode,
+    // then a separate, serialized, network-specific domain prefix.
+    const CScript scriptCode = CScript() << OP_1 << program;
+    const uint256 inner = SignatureHash(scriptCode, txTo, nIn, SIGHASH_ALL, amount,
+                                        SIGVERSION_WITNESS_V0, cache);
+    CHashWriter writer(SER_GETHASH, 0);
+    writer << std::string(mainnet ? "Garlicoin/PQ/ML-DSA-65/mainnet/v1" :
+                                   "Garlicoin/PQ/ML-DSA-65/regtest/v1") << inner;
+    return writer.GetHash();
+}
+
+bool TransactionSignatureChecker::CheckMLDSA65(const std::vector<unsigned char>& signature,
+                                               const std::vector<unsigned char>& pubkey,
+                                               const std::vector<unsigned char>& program,
+                                               bool& internalError, bool mainnet) const
+{
+    internalError = false;
+    if (!txTo || nIn >= txTo->vin.size() || program.size() != 32 ||
+        signature.size() != mldsa65::SIGNATURE_SIZE ||
+        pubkey.size() != mldsa65::PUBLIC_KEY_SIZE) return false;
+    const uint256 digest = MLDSA65SignatureHash(program, *txTo, nIn, amount, txdata, mainnet);
+    const auto result = mldsa65::VerifyDetailed(pubkey.data(), pubkey.size(), digest.begin(), digest.size(),
+                                                signature.data(), signature.size());
+    internalError = result == mldsa65::VerifyResult::INTERNAL_ERROR;
+    return result == mldsa65::VerifyResult::VALID;
+}
+
 bool TransactionSignatureChecker::VerifySignature(const std::vector<unsigned char>& vchSig, const CPubKey& pubkey, const uint256& sighash) const
 {
     return pubkey.Verify(sighash, vchSig);
@@ -1381,6 +1413,26 @@ static bool VerifyWitnessProgram(const CScriptWitness& witness, int witversion, 
         } else {
             return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_WRONG_LENGTH);
         }
+    } else if (witversion == 1 && program.size() == 32 && (flags & SCRIPT_VERIFY_MLDSA65)) {
+        // Canonical stack: [raw signature, raw public key]. Never run these
+        // through EvalScript or alter the legacy 520-byte stack limit.
+        if (witness.stack.size() != 2 ||
+            witness.stack[0].size() != mldsa65::SIGNATURE_SIZE ||
+            witness.stack[1].size() != mldsa65::PUBLIC_KEY_SIZE) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        }
+        const auto& pubkey = witness.stack[1];
+        uint256 commitment;
+        CSHA256().Write(pubkey.data(), pubkey.size()).Finalize(commitment.begin());
+        if (memcmp(commitment.begin(), program.data(), 32) != 0) {
+            return set_error(serror, SCRIPT_ERR_WITNESS_PROGRAM_MISMATCH);
+        }
+        bool internalError = false;
+        if (!checker.CheckMLDSA65(witness.stack[0], pubkey, program, internalError,
+                                   (flags & SCRIPT_VERIFY_MLDSA65_MAINNET) != 0)) {
+            return set_error(serror, internalError ? SCRIPT_ERR_MLDSA65_INTERNAL : SCRIPT_ERR_CHECKSIGVERIFY);
+        }
+        return set_success(serror);
     } else if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM) {
         return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM);
     } else {
@@ -1483,6 +1535,11 @@ bool VerifyScript(const CScript& scriptSig, const CScript& scriptPubKey, const C
         // P2SH witness program
         if (flags & SCRIPT_VERIFY_WITNESS) {
             if (pubKey2.IsWitnessProgram(witnessversion, witnessprogram)) {
+                // The research rule is native-only. Explicitly reject the
+                // corresponding wrapped program rather than leave a bypass.
+                if ((flags & SCRIPT_VERIFY_MLDSA65) && witnessversion == 1 && witnessprogram.size() == 32) {
+                    return set_error(serror, SCRIPT_ERR_WITNESS_MALLEATED_P2SH);
+                }
                 hadWitness = true;
                 if (scriptSig != CScript() << std::vector<unsigned char>(pubKey2.begin(), pubKey2.end())) {
                     // The scriptSig must be _exactly_ a single push of the redeemScript. Otherwise we
@@ -1537,6 +1594,8 @@ size_t static WitnessSigOps(int witversion, const std::vector<unsigned char>& wi
         }
     }
 
+    if ((flags & SCRIPT_VERIFY_MLDSA65) && witversion == 1 && witprogram.size() == 32)
+        return MLDSA65_SIGOP_COST;
     // Future flags may be implemented here.
     return 0;
 }

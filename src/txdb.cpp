@@ -29,8 +29,40 @@ static const char DB_HEAD_BLOCKS = 'H';
 static const char DB_FLAG = 'F';
 static const char DB_REINDEX_FLAG = 'R';
 static const char DB_LAST_BLOCK = 'l';
+static const char DB_PQ_RULES = 'P';
 
 namespace {
+
+// Bump the ruleset identifier if any experimental PQ consensus semantics
+// change. This record is a local database compatibility contract, not a
+// new network activation or a consensus commitment in block headers.
+std::string PQRulesRecord(const Consensus::Params& params)
+{
+    std::string record = strprintf("pq-regtest-binding-v1|genesis=%s|height=%d",
+                                  params.hashGenesisBlock.ToString(), params.MLDSA65Height);
+    if (params.MLDSA65Height >= 0) {
+        record += strprintf("|rules=mldsa65-native-v1|window=%u|threshold=%u",
+                            params.nMinerConfirmationWindow, params.nRuleChangeActivationThreshold);
+        // Witness activation is a prerequisite for PQ enforcement. Bind
+        // all effective regtest versionbits parameters for opted-in chains.
+        for (int i = 0; i < Consensus::MAX_VERSION_BITS_DEPLOYMENTS; ++i) {
+            const auto& d = params.vDeployments[i];
+            record += strprintf("|deployment=%d,%d,%d,%d", i, d.bit, d.nStartTime, d.nTimeout);
+        }
+    }
+    return record;
+}
+
+bool HasExistingBlockFiles(const fs::path& blocks)
+{
+    if (!fs::exists(blocks)) return false;
+    for (fs::directory_iterator it(blocks), end; it != end; ++it) {
+        const std::string name = it->path().filename().string();
+        if ((name.compare(0, 3, "blk") == 0 || name.compare(0, 3, "rev") == 0) &&
+            it->path().extension() == ".dat") return true;
+    }
+    return false;
+}
 
 struct CoinEntry {
     COutPoint* outpoint;
@@ -148,6 +180,95 @@ size_t CCoinsViewDB::EstimateSize() const
 }
 
 CBlockTreeDB::CBlockTreeDB(size_t nCacheSize, bool fMemory, bool fWipe) : CDBWrapper(GetDataDir() / "blocks" / "index", nCacheSize, fMemory, fWipe) {
+}
+
+bool CheckRegtestPQRules(const Consensus::Params& params, size_t cacheSize, std::string& error)
+{
+    const std::string expected = PQRulesRecord(params);
+    const fs::path datadir = GetDataDir();
+    const fs::path bindingPath = datadir / "pq-activation";
+    const fs::path indexPath = datadir / "blocks" / "index";
+
+    try {
+        const bool bound = fs::exists(bindingPath);
+        if (bound) {
+            CDBWrapper binding(bindingPath, 1 << 20);
+            std::string stored;
+            if (!binding.Read(DB_PQ_RULES, stored)) {
+                error = "Missing or unreadable regtest PQ activation binding; restore the original data directory metadata.";
+                return false;
+            }
+            if (stored != expected) {
+                error = strprintf("Regtest PQ activation configuration mismatch. Stored: %s. Requested: %s. Use the original configuration or a fresh data directory; reindex cannot change it.",
+                                  stored, expected);
+                return false;
+            }
+        }
+
+        bool indexHasData = false;
+        bool indexBound = false;
+        // Inspect the old index BEFORE the startup loop can wipe it.
+        // A missing binding cannot be repaired by silently choosing new rules.
+        if (fs::exists(indexPath)) {
+            CBlockTreeDB index(cacheSize);
+            indexHasData = !index.IsEmpty();
+            indexBound = index.Exists(DB_PQ_RULES);
+            if (indexBound) {
+                std::string stored;
+                if (!index.Read(DB_PQ_RULES, stored) || stored != expected) {
+                    error = "Regtest PQ activation configuration mismatch or unreadable block index binding; restore the original configuration and metadata.";
+                    return false;
+                }
+                if (!bound) {
+                    error = "Missing regtest PQ activation binding; restore the original pq-activation database.";
+                    return false;
+                }
+            }
+        }
+
+        if (params.MLDSA65Height >= 0) {
+            if (!bound && (indexHasData || fs::exists(datadir / "chainstate") ||
+                           HasExistingBlockFiles(datadir / "blocks"))) {
+                error = "Cannot enable experimental ML-DSA-65 on an unbound existing regtest data directory. Use a fresh data directory.";
+                return false;
+            }
+            if (bound && indexHasData && !indexBound) {
+                error = "Missing regtest PQ activation binding in a nonempty block index; restore matching metadata or rebuild from verified block files with the original binding.";
+                return false;
+            }
+        }
+
+        if (!bound) {
+            if (indexHasData || fs::exists(datadir / "chainstate") || HasExistingBlockFiles(datadir / "blocks")) {
+                // Preserve ordinary legacy regtest compatibility. Historical
+                // unmarked research chains cannot be identified as such.
+                LogPrintf("WARNING: binding an unmarked legacy regtest directory with PQ disabled; do not reuse unbound experimental PQ chains.\n");
+            }
+            CDBWrapper binding(bindingPath, 1 << 20);
+            if (!binding.Write(DB_PQ_RULES, expected, true)) {
+                error = "Unable to persist regtest PQ activation binding.";
+                return false;
+            }
+        }
+
+        LogPrintf("Regtest PQ activation binding verified: %s\n", expected);
+        return true;
+    } catch (const std::exception& e) {
+        error = strprintf("Unable to verify or persist regtest PQ activation binding: %s", e.what());
+        return false;
+    }
+}
+
+bool CBlockTreeDB::BindPQRules(const Consensus::Params& params)
+{
+    const std::string expected = PQRulesRecord(params);
+    if (Exists(DB_PQ_RULES)) {
+        std::string stored;
+        return Read(DB_PQ_RULES, stored) && stored == expected;
+    }
+    // The independent binding has already been checked and synced. Write
+    // this mirror before adding blocks or beginning a reindex.
+    return Write(DB_PQ_RULES, expected, true);
 }
 
 bool CBlockTreeDB::ReadBlockFileInfo(int nFile, CBlockFileInfo &info) {

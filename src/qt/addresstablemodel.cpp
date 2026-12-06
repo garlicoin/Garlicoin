@@ -367,6 +367,19 @@ QString AddressTableModel::addRow(const QString &type, const QString &label, con
     }
     else if(type == Receive)
     {
+        if (address_type == OUTPUT_TYPE_MLDSA65) {
+            WalletModel::UnlockContext ctx(walletModel->requestUnlock());
+            if (!ctx.isValid()) {
+                editStatus = WALLET_UNLOCK_FAILURE;
+                return QString();
+            }
+            CTxDestination dest;
+            if (!wallet->NewPQDestination(dest) || !wallet->SetAddressBook(dest, strLabel, "receive")) {
+                editStatus = KEY_GENERATION_FAILURE;
+                return QString();
+            }
+            return QString::fromStdString(EncodeDestination(dest));
+        }
         // Generate a new address to associate with given label
         CPubKey newKey;
         if(!wallet->GetKeyFromPool(newKey))

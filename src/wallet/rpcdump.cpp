@@ -690,6 +690,8 @@ UniValue dumpwallet(const JSONRPCRequest& request)
 
     LOCK2(cs_main, pwallet->cs_wallet);
 
+    if (pwallet->HasPQKeys())
+        throw JSONRPCError(RPC_WALLET_ERROR, "PQ keys are not supported by dumpwallet; use backupwallet");
     EnsureWalletIsUnlocked(pwallet);
 
     boost::filesystem::path filepath = request.params[0].get_str();

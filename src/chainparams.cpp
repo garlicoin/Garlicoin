@@ -74,6 +74,9 @@ class CMainParams : public CChainParams {
 public:
     CMainParams() {
         strNetworkID = "main";
+        // Fixed-height ML-DSA-65 soft fork; wallet payments require confirmed activation.
+        consensus.MLDSA65Mainnet = true;
+        consensus.MLDSA65Height = 6860000;
         consensus.nSubsidyHalvingInterval = 690000;
         consensus.BIP16Height = 0;
         consensus.BIP34Height = 1;
@@ -269,6 +272,13 @@ class CRegTestParams : public CChainParams {
 public:
     CRegTestParams() {
         strNetworkID = "regtest";
+        if (gArgs.IsArgSet("-regtestmldsaheight")) {
+            int32_t height;
+            if (!ParseInt32(gArgs.GetArg("-regtestmldsaheight", std::string()), &height) || height < 1) {
+                throw std::runtime_error("Invalid -regtestmldsaheight: expected positive block height");
+            }
+            consensus.MLDSA65Height = height;
+        }
         consensus.nSubsidyHalvingInterval = 150;
         consensus.BIP16Height = 0; // always enforce P2SH BIP16 on regtest
         consensus.BIP34Height = 100000000; // BIP34 has not activated on regtest (far in the future so block v1 are not rejected in tests)

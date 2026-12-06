@@ -5,6 +5,8 @@
 #include <test/data/script_tests.json.h>
 
 #include <core_io.h>
+#include <crypto/mldsa.h>
+#include <script/interpreter.h>
 #include <key.h>
 #include <keystore.h>
 #include <script/script.h>
@@ -97,6 +99,7 @@ static ScriptErrorDesc script_errors[]={
     {SCRIPT_ERR_WITNESS_MALLEATED_P2SH, "WITNESS_MALLEATED_P2SH"},
     {SCRIPT_ERR_WITNESS_UNEXPECTED, "WITNESS_UNEXPECTED"},
     {SCRIPT_ERR_WITNESS_PUBKEYTYPE, "WITNESS_PUBKEYTYPE"},
+    {SCRIPT_ERR_MLDSA65_INTERNAL, "MLDSA65_INTERNAL"},
 };
 
 const char *FormatScriptError(ScriptError_t err)
@@ -1477,6 +1480,157 @@ BOOST_AUTO_TEST_CASE(script_can_append_self)
     d = CScript() << ParseHex(hex) << OP_CHECKSIG << ParseHex(hex) << OP_CHECKSIG;
     s += s;
     BOOST_CHECK(s == d);
+}
+
+#if defined(HAVE_CONSENSUS_LIB)
+BOOST_AUTO_TEST_CASE(mldsa65_consensus_api)
+{
+    BOOST_CHECK_EQUAL(bitcoinconsensus_version(), 2U);
+    const unsigned int legacy = bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL;
+    const unsigned int active = bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL_MLDSA65;
+    const unsigned int pq = bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65;
+    BOOST_CHECK_EQUAL(legacy & pq, 0U);
+    BOOST_CHECK_EQUAL(active, legacy | pq);
+    auto key = mldsa65::Generate();
+    mldsa65::PublicKey pub{};
+    mldsa65::KeyHash commitment{};
+    BOOST_REQUIRE(bool(key));
+    BOOST_REQUIRE(mldsa65::ExportPublic(key, pub));
+    BOOST_REQUIRE(mldsa65::PublicKeyHash(pub, commitment));
+    const std::vector<unsigned char> program(commitment.begin(), commitment.end());
+    const CScript output = CScript() << OP_1 << program;
+    const CMutableTransaction funding = BuildCreditingTransaction(output, 100000);
+    CMutableTransaction spend = BuildSpendingTransaction(CScript(), CScriptWitness(), funding);
+    const auto digest = MLDSA65SignatureHash(program, CTransaction(spend), 0, 100000);
+    mldsa65::Signature sig{};
+    BOOST_REQUIRE(mldsa65::Sign(key, digest.begin(), digest.size(), sig));
+    spend.vin[0].scriptWitness.stack = {{sig.begin(), sig.end()}, {pub.begin(), pub.end()}};
+    auto verify = [&](const CMutableTransaction& mtx, unsigned int flags, CAmount amount,
+                      int expected, bitcoinconsensus_error expectedError) {
+        CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
+        stream << CTransaction(mtx);
+        bitcoinconsensus_error error = bitcoinconsensus_ERR_TX_INDEX;
+        const int result = bitcoinconsensus_verify_script_with_amount(output.data(), output.size(),
+            amount, reinterpret_cast<const unsigned char*>(&stream[0]), stream.size(), 0, flags, &error);
+        BOOST_CHECK_EQUAL(result, expected);
+        BOOST_CHECK_EQUAL(error, expectedError);
+    };
+    verify(spend, active, 100000, 1, bitcoinconsensus_ERR_OK);
+    verify(spend, active, 99999, 0, bitcoinconsensus_ERR_OK);
+    const unsigned int mainnetFlags = bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL_MLDSA65_MAINNET;
+    verify(spend, mainnetFlags, 100000, 0, bitcoinconsensus_ERR_OK);
+    verify(spend, legacy | bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65_MAINNET,
+           100000, 0, bitcoinconsensus_ERR_INVALID_FLAGS);
+    auto mainnetSpend = spend;
+    const auto mainnetDigest = MLDSA65SignatureHash(program, CTransaction(spend), 0, 100000, nullptr, true);
+    BOOST_CHECK(mainnetDigest != digest);
+    mldsa65::Signature mainnetSig{};
+    BOOST_REQUIRE(mldsa65::Sign(key, mainnetDigest.begin(), mainnetDigest.size(), mainnetSig));
+    mainnetSpend.vin[0].scriptWitness.stack[0].assign(mainnetSig.begin(), mainnetSig.end());
+    verify(mainnetSpend, mainnetFlags, 100000, 1, bitcoinconsensus_ERR_OK);
+    verify(mainnetSpend, active, 100000, 0, bitcoinconsensus_ERR_OK);
+    auto bad = spend;
+    bad.vin[0].scriptWitness.stack[0][0] ^= 1;
+    verify(bad, active, 100000, 0, bitcoinconsensus_ERR_OK);
+    bad = spend;
+    bad.vin[0].scriptWitness.stack.clear();
+    verify(bad, active, 100000, 0, bitcoinconsensus_ERR_OK);
+    verify(bad, legacy, 100000, 1, bitcoinconsensus_ERR_OK);
+    verify(spend, pq, 100000, 0, bitcoinconsensus_ERR_INVALID_FLAGS);
+    verify(spend, bitcoinconsensus_SCRIPT_FLAGS_VERIFY_WITNESS, 100000, 0, bitcoinconsensus_ERR_INVALID_FLAGS);
+    verify(spend, active | (1U << 31), 100000, 0, bitcoinconsensus_ERR_INVALID_FLAGS);
+
+    CDataStream stream(SER_NETWORK, PROTOCOL_VERSION);
+    stream << CTransaction(spend);
+    bitcoinconsensus_error err = bitcoinconsensus_ERR_OK;
+    BOOST_CHECK_EQUAL(bitcoinconsensus_verify_script(output.data(), output.size(),
+        reinterpret_cast<const unsigned char*>(&stream[0]), stream.size(), 0, active, &err), 0);
+    BOOST_CHECK_EQUAL(err, bitcoinconsensus_ERR_AMOUNT_REQUIRED);
+
+    // In this test binary the static consensus object and the ML-DSA
+    // wrapper share the same OpenSSL default context. Inject a real
+    // provider selection failure, then restore it for subsequent tests.
+    struct RestoreProperties {
+        ~RestoreProperties() { EVP_set_default_properties(nullptr, nullptr); }
+    } restore;
+    BOOST_REQUIRE_EQUAL(EVP_set_default_properties(nullptr, "fips=yes"), 1);
+    verify(spend, active, 100000, 0, bitcoinconsensus_ERR_INTERNAL_ERROR);
+    BOOST_REQUIRE_EQUAL(EVP_set_default_properties(nullptr, nullptr), 1);
+    verify(spend, active, 100000, 1, bitcoinconsensus_ERR_OK);
+}
+#endif
+
+BOOST_AUTO_TEST_CASE(mldsa65_regtest_rules)
+{
+    auto key = mldsa65::Generate();
+    mldsa65::PublicKey pub{};
+    mldsa65::KeyHash commitment{};
+    BOOST_REQUIRE(bool(key));
+    BOOST_REQUIRE(mldsa65::ExportPublic(key, pub));
+    BOOST_REQUIRE(mldsa65::PublicKeyHash(pub, commitment));
+    const std::vector<unsigned char> program(commitment.begin(), commitment.end());
+    const CScript output = CScript() << OP_1 << program;
+    const unsigned int legacy = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS;
+    const unsigned int active = legacy | SCRIPT_VERIFY_MLDSA65;
+    const CMutableTransaction funding = BuildCreditingTransaction(output, 100000);
+    CScriptWitness witness;
+    CMutableTransaction spend = BuildSpendingTransaction(CScript(), witness, funding);
+    const auto digest = MLDSA65SignatureHash(program, CTransaction(spend), 0, 100000);
+    mldsa65::Signature sig{};
+    BOOST_REQUIRE(mldsa65::Sign(key, digest.begin(), digest.size(), sig));
+    witness.stack = {{sig.begin(), sig.end()}, {pub.begin(), pub.end()}};
+    spend.vin[0].scriptWitness = witness;
+    auto verify = [&](const CMutableTransaction& mtx, unsigned int flags, CAmount amount) {
+        const CTransaction tx(mtx);
+        return VerifyScript(tx.vin[0].scriptSig, output, &tx.vin[0].scriptWitness, flags,
+                            TransactionSignatureChecker(&tx, 0, amount));
+    };
+    BOOST_CHECK(verify(spend, active, 100000));
+    // Interpreter must preserve the difference between invalid signatures
+    // and a failure of a local verification backend.
+    class FailingPQChecker : public BaseSignatureChecker {
+    public:
+        bool CheckMLDSA65(const std::vector<unsigned char>&,
+                          const std::vector<unsigned char>&,
+                          const std::vector<unsigned char>&,
+                          bool& internalError, bool /*mainnet*/) const override {
+            internalError = true;
+            return false;
+        }
+    };
+    ScriptError backendError = SCRIPT_ERR_UNKNOWN_ERROR;
+    BOOST_CHECK(!VerifyScript(CScript(), output, &witness, active, FailingPQChecker(), &backendError));
+    BOOST_CHECK_EQUAL(backendError, SCRIPT_ERR_MLDSA65_INTERNAL);
+    BOOST_CHECK(!verify(spend, active, 99999));
+    BOOST_CHECK(!verify(spend, legacy | SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_WITNESS_PROGRAM, 100000));
+    BOOST_CHECK_EQUAL(CountWitnessSigOps(CScript(), output, &witness, legacy), 0);
+    BOOST_CHECK_EQUAL(CountWitnessSigOps(CScript(), output, &witness, active), MLDSA65_SIGOP_COST);
+    CMutableTransaction changed(spend);
+    changed.vout[0].nValue--;
+    BOOST_CHECK(!verify(changed, active, 100000));
+    changed = spend;
+    changed.nLockTime++;
+    BOOST_CHECK(!verify(changed, active, 100000));
+    changed = spend;
+    changed.vin[0].nSequence--;
+    BOOST_CHECK(!verify(changed, active, 100000));
+    changed = spend;
+    changed.vin[0].scriptWitness.stack[0][0] ^= 1;
+    BOOST_CHECK(!verify(changed, active, 100000));
+    changed = spend;
+    changed.vin[0].scriptWitness.stack[1][0] ^= 1;
+    BOOST_CHECK(!verify(changed, active, 100000));
+    changed = spend;
+    changed.vin[0].scriptWitness.stack.push_back({});
+    BOOST_CHECK(!verify(changed, active, 100000));
+    changed = spend;
+    changed.vin[0].scriptWitness.stack.clear();
+    BOOST_CHECK(verify(changed, legacy, 100000));
+    BOOST_CHECK(!verify(changed, active, 100000));
+    const CScript future = CScript() << OP_2 << program;
+    const CTransaction tx(changed);
+    BOOST_CHECK(VerifyScript(CScript(), future, &tx.vin[0].scriptWitness, active,
+                            TransactionSignatureChecker(&tx, 0, 100000)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()

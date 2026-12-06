@@ -9,6 +9,8 @@
 #include <pubkey.h>
 #include <script/interpreter.h>
 #include <version.h>
+#include <script/script_error.h>
+#include <new>
 
 namespace {
 
@@ -73,16 +75,30 @@ ECCryptoClosure instance_of_eccryptoclosure;
 /** Check that all specified flags are part of the libconsensus interface. */
 static bool verify_flags(unsigned int flags)
 {
-    return (flags & ~(bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL)) == 0;
+    static_assert(static_cast<unsigned int>(bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65) ==
+                  static_cast<unsigned int>(SCRIPT_VERIFY_MLDSA65), "PQ API flag must match interpreter");
+    static_assert(static_cast<unsigned int>(bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65_MAINNET) ==
+                  static_cast<unsigned int>(SCRIPT_VERIFY_MLDSA65_MAINNET), "PQ domain flag must match interpreter");
+    if (flags & ~static_cast<unsigned int>(bitcoinconsensus_SCRIPT_FLAGS_VERIFY_ALL_MLDSA65_MAINNET))
+        return false;
+    // VerifyScript asserts WITNESS implies P2SH. Reject invalid combinations
+    // at the public API boundary instead of letting untrusted callers abort.
+    if ((flags & bitcoinconsensus_SCRIPT_FLAGS_VERIFY_WITNESS) &&
+        !(flags & bitcoinconsensus_SCRIPT_FLAGS_VERIFY_P2SH)) return false;
+    if ((flags & bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65) &&
+        !(flags & bitcoinconsensus_SCRIPT_FLAGS_VERIFY_WITNESS)) return false;
+    if ((flags & bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65_MAINNET) &&
+        !(flags & bitcoinconsensus_SCRIPT_FLAGS_VERIFY_MLDSA65)) return false;
+    return true;
 }
 
 static int verify_script(const unsigned char *scriptPubKey, unsigned int scriptPubKeyLen, CAmount amount,
                                     const unsigned char *txTo        , unsigned int txToLen,
                                     unsigned int nIn, unsigned int flags, bitcoinconsensus_error* err)
 {
-    if (!verify_flags(flags)) {
-        return bitcoinconsensus_ERR_INVALID_FLAGS;
-    }
+    if (!verify_flags(flags)) return set_error(err, bitcoinconsensus_ERR_INVALID_FLAGS);
+    if ((!scriptPubKey && scriptPubKeyLen != 0) || (!txTo && txToLen != 0))
+        return set_error(err, bitcoinconsensus_ERR_INVALID_ARGUMENT);
     try {
         TxInputStream stream(SER_NETWORK, PROTOCOL_VERSION, txTo, txToLen);
         CTransaction tx(deserialize, stream);
@@ -91,13 +107,27 @@ static int verify_script(const unsigned char *scriptPubKey, unsigned int scriptP
         if (GetSerializeSize(tx, SER_NETWORK, PROTOCOL_VERSION) != txToLen)
             return set_error(err, bitcoinconsensus_ERR_TX_SIZE_MISMATCH);
 
-        // Regardless of the verification result, the tx did not error.
-        set_error(err, bitcoinconsensus_ERR_OK);
-
-        PrecomputedTransactionData txdata(tx);
-        return VerifyScript(tx.vin[nIn].scriptSig, CScript(scriptPubKey, scriptPubKey + scriptPubKeyLen), &tx.vin[nIn].scriptWitness, flags, TransactionSignatureChecker(&tx, nIn, amount, txdata), nullptr);
+        // A failed signature is a consensus verdict. A failed local
+        // crypto backend or verification exception is not.
+        try {
+            const CScript script = scriptPubKeyLen ? CScript(scriptPubKey, scriptPubKey + scriptPubKeyLen) : CScript();
+            PrecomputedTransactionData txdata(tx);
+            ScriptError scriptError = SCRIPT_ERR_UNKNOWN_ERROR;
+            const bool valid = VerifyScript(tx.vin[nIn].scriptSig, script, &tx.vin[nIn].scriptWitness,
+                                            flags, TransactionSignatureChecker(&tx, nIn, amount, txdata), &scriptError);
+            if (scriptError == SCRIPT_ERR_MLDSA65_INTERNAL)
+                return set_error(err, bitcoinconsensus_ERR_INTERNAL_ERROR);
+            set_error(err, bitcoinconsensus_ERR_OK);
+            return valid ? 1 : 0;
+        } catch (...) {
+            return set_error(err, bitcoinconsensus_ERR_INTERNAL_ERROR);
+        }
+    } catch (const std::bad_alloc&) {
+        return set_error(err, bitcoinconsensus_ERR_INTERNAL_ERROR);
     } catch (const std::exception&) {
-        return set_error(err, bitcoinconsensus_ERR_TX_DESERIALIZE); // Error deserializing
+        return set_error(err, bitcoinconsensus_ERR_TX_DESERIALIZE);
+    } catch (...) {
+        return set_error(err, bitcoinconsensus_ERR_INTERNAL_ERROR);
     }
 }
 
@@ -114,6 +144,7 @@ int bitcoinconsensus_verify_script(const unsigned char *scriptPubKey, unsigned i
                                    const unsigned char *txTo        , unsigned int txToLen,
                                    unsigned int nIn, unsigned int flags, bitcoinconsensus_error* err)
 {
+    if (!verify_flags(flags)) return set_error(err, bitcoinconsensus_ERR_INVALID_FLAGS);
     if (flags & bitcoinconsensus_SCRIPT_FLAGS_VERIFY_WITNESS) {
         return set_error(err, bitcoinconsensus_ERR_AMOUNT_REQUIRED);
     }

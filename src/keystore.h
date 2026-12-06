@@ -22,6 +22,7 @@ protected:
 
 public:
     virtual ~CKeyStore() {}
+    virtual bool HavePQKey(const uint256&) const { return false; }
 
     //! Add a key to the store.
     virtual bool AddKeyPubKey(const CKey &key, const CPubKey &pubkey) =0;

@@ -1,0 +1,163 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Garlicoin Core developers
+# Distributed under the MIT software license, see COPYING.
+"""Exercise PQ relay under strict mainnet-like standardness on regtest."""
+import copy
+from decimal import Decimal
+import time
+
+from feature_mldsa65_regtest import HEIGHT, BLOCK_SPACING, next_bits, solve_garlicoin
+from test_framework.blocktools import create_block, create_coinbase, add_witness_commitment
+from test_framework.messages import CTransaction, FromHex
+from test_framework.script import CScript, OP_1, OP_2
+from test_framework.test_framework import BitcoinTestFramework
+from test_framework.util import assert_equal, assert_raises_rpc_error, connect_nodes, sync_blocks, wait_until
+
+
+class MLDSA65StandardPolicy(BitcoinTestFramework):
+    def set_test_params(self):
+        self.num_nodes = 2
+        self.setup_clean_chain = True
+        self.extra_args = [["-regtestmldsaheight=105", "-acceptnonstdtxn=0",
+                            "-dustrelayfee=0.003", "-bytespersigop=20",
+                            "-assumevalid=0", "-par=1", "-keypool=80"]
+                           for _ in range(self.num_nodes)]
+
+    def setup_network(self):
+        self.setup_nodes()
+
+    def run_test(self):
+        sender, receiver = self.nodes
+        legacy = sender.getnewaddress("", "legacy")
+        legacy_script = bytes.fromhex(sender.validateaddress(legacy)["scriptPubKey"])
+        headers = {}
+        chain = {}
+        clock = int(time.time()) - (HEIGHT + 20) * BLOCK_SPACING
+        parent = sender.getbestblockhash()
+        first = None
+
+        def block(parent_hash, height, txs=()):
+            coinbase = create_coinbase(height)
+            if height == 1:
+                coinbase.vout[0].scriptPubKey = CScript(legacy_script)
+                coinbase.rehash()
+            b = create_block(int(parent_hash, 16), coinbase, clock + height * BLOCK_SPACING)
+            b.nBits = next_bits(height, parent_hash, headers)
+            b.nVersion = 0x20000000
+            b.vtx.extend(txs)
+            add_witness_commitment(b)
+            solve_garlicoin(b)
+            headers[b.hash] = b
+            return b
+
+        def accept(node, b):
+            assert_equal(node.submitblock(b.serialize(with_witness=True).hex()), None)
+            assert_equal(node.getbestblockhash(), b.hash)
+
+        for height in range(1, HEIGHT + 1):
+            b = block(parent, height)
+            accept(sender, b)
+            accept(receiver, b)
+            chain[height] = b.hash
+            parent = b.hash
+            if height == 1:
+                first = b.vtx[0].hash
+            if height == HEIGHT - 2:
+                # A raw candidate is rejected by output standardness before
+                # input signature checking, even if a mature input exists.
+                raw = sender.createrawtransaction([{"txid": first, "vout": 0}], {legacy: 20})
+                tx = FromHex(CTransaction(), raw)
+                tx.vout[0].scriptPubKey = CScript([OP_1, bytes([1]) * 32])
+                assert_raises_rpc_error(-26, "scriptpubkey", sender.sendrawtransaction,
+                                        tx.serialize().hex(), True)
+
+        assert_equal(sender.getbalance(), 50)
+        passphrase = "strict-policy-disposable-wallet"
+        receiver.node_encrypt_wallet(passphrase)
+        self.start_node(1)
+        receiver.walletpassphrase(passphrase, 600)
+        destination = receiver.getnewaddress("", "mldsa65")
+        receiver.settxfee(Decimal("0.001"))
+        sender.settxfee(Decimal("0.001"))
+        connect_nodes(sender, 1)
+        wait_until(lambda: any(p["version"] != 0 for p in sender.getpeerinfo()), timeout=30)
+
+        # Strict policy still rejects other versions and lengths. Native PQ
+        # dust must be rejected even when above the legacy witness dust floor.
+        raw = sender.createrawtransaction([{"txid": first, "vout": 0}], {destination: 20})
+        candidate = FromHex(CTransaction(), raw)
+        for script in (CScript([OP_2, bytes([1]) * 32]), CScript([OP_1, bytes([1]) * 20])):
+            unknown = copy.deepcopy(candidate)
+            unknown.vout[0].scriptPubKey = script
+            assert_raises_rpc_error(-26, "scriptpubkey", sender.sendrawtransaction,
+                                    unknown.serialize().hex(), True)
+        dust = copy.deepcopy(candidate)
+        dust.vout[0].nValue = 100000  # 0.001 GRLC, below PQ floor 0.015129.
+        assert_raises_rpc_error(-26, "dust", sender.sendrawtransaction, dust.serialize().hex(), True)
+        assert_equal(sender.getrawmempool(), [])
+
+        # Use a signed, final funding transaction, not sendtoaddress:
+        # the latter sets a height-based anti-fee-sniping locktime which
+        # can independently evict the tx when tip 105 rewinds to 104.
+        # Keep the ordinary legacy change and a realistic explicit fee.
+        raw = sender.createrawtransaction([{"txid": first, "vout": 0}],
+                                         {destination: 20, legacy: Decimal("29.99")}, 0)
+        signed = sender.signrawtransaction(raw)
+        assert_equal(signed["complete"], True)
+        funding_hex = signed["hex"]
+        assert_equal(sender.decoderawtransaction(funding_hex)["locktime"], 0)
+        funding_id = sender.sendrawtransaction(funding_hex)
+        assert funding_id in sender.getrawmempool()
+        wait_until(lambda: funding_id in receiver.getrawmempool(), timeout=60)
+        # Rewind across the activation boundary: next-block policy remains
+        # active at tip 104, but both mempools must evict funding at tip 103.
+        for node in (sender, receiver):
+            node.invalidateblock(chain[HEIGHT])
+            assert_equal(node.getblockcount(), HEIGHT - 1)
+            assert funding_id in node.getrawmempool()
+            node.invalidateblock(chain[HEIGHT - 1])
+            assert_equal(node.getblockcount(), HEIGHT - 2)
+            assert_equal(node.getrawmempool(), [])
+            assert_raises_rpc_error(-26, "scriptpubkey", node.sendrawtransaction, funding_hex, True)
+        for node in (sender, receiver):
+            node.reconsiderblock(chain[HEIGHT - 1])
+            node.reconsiderblock(chain[HEIGHT])
+            assert_equal(node.getblockcount(), HEIGHT)
+        if funding_id not in sender.getrawmempool():
+            assert_equal(sender.sendrawtransaction(funding_hex, True), funding_id)
+        if funding_id not in receiver.getrawmempool():
+            assert_equal(receiver.sendrawtransaction(funding_hex, True), funding_id)
+        funding = FromHex(CTransaction(), funding_hex)
+        b = block(chain[HEIGHT], HEIGHT + 1, [funding])
+        accept(sender, b)
+        sync_blocks([sender, receiver])
+        assert_equal(receiver.getbalance(), 20)
+        assert_equal(len(receiver.listunspent(1, 9999999, [destination])), 1)
+
+        # Receiver has only the PQ UTXO: the wallet must sign it and
+        # create native PQ change; a second strict node must relay it.
+        receiver.walletpassphrase(passphrase, 600)
+        payee = receiver.getnewaddress("", "mldsa65")
+        spend_id = receiver.sendtoaddress(payee, 5)
+        spend_hex = receiver.gettransaction(spend_id)["hex"]
+        decoded = receiver.decoderawtransaction(spend_hex)
+        assert_equal(len(decoded["vin"]), 1)
+        assert_equal(decoded["vin"][0]["txid"], funding_id)
+        assert_equal([len(x) for x in decoded["vin"][0]["txinwitness"]], [6618, 3904])
+        assert_equal(len(decoded["vout"]), 2)
+        assert all(o["scriptPubKey"]["hex"].startswith("5120") and
+                   len(o["scriptPubKey"]["hex"]) == 68 for o in decoded["vout"])
+        wait_until(lambda: spend_id in sender.getrawmempool(), timeout=60)
+        spend = FromHex(CTransaction(), spend_hex)
+        c = block(b.hash, HEIGHT + 2, [spend])
+        accept(sender, c)
+        sync_blocks([sender, receiver])
+        assert_equal(receiver.getreceivedbyaddress(payee), 5)
+        assert_equal(len(receiver.listunspent(1)), 2)
+        assert_equal(sender.getrawmempool(), [])
+        assert_equal(receiver.getrawmempool(), [])
+        self.log.info("Strict PQ standardness, dust, reorg, funding, P2P relay and wallet change passed")
+
+
+if __name__ == "__main__":
+    MLDSA65StandardPolicy().main()

@@ -7,6 +7,7 @@
 #define BITCOIN_WALLET_WALLET_H
 
 #include <amount.h>
+#include <crypto/mldsa.h>
 #include <policy/feerate.h>
 #include <streams.h>
 #include <tinyformat.h>
@@ -96,8 +97,26 @@ enum WalletFeature
 
     FEATURE_NO_DEFAULT_KEY = 159900, // Wallet without a default key written
 
+    // Experimental wallet format; old 0.18.6 releases must refuse to open it.
+    FEATURE_PQ_EXPERIMENT = 180700,
+    FEATURE_PQ_DETERMINISTIC = 180701,
+    FEATURE_PQ_AUTORECOVERY = 180702,
+    FEATURE_PQ_HD_POOL = 180703,
+    FEATURE_PQ_MAINNET_HD_POOL = 180704, // distinct mainnet key derivation domain
+
     FEATURE_LATEST = FEATURE_COMPRPUBKEY // HD is optional, use FEATURE_COMPRPUBKEY as latest version
 };
+
+inline WalletFeature PQPoolWalletFeature(bool mainnet)
+{
+    return mainnet ? FEATURE_PQ_MAINNET_HD_POOL : FEATURE_PQ_HD_POOL;
+}
+
+inline bool IsPQWalletFeatureForNetwork(int version, bool mainnet)
+{
+    return mainnet ? version == FEATURE_PQ_MAINNET_HD_POOL :
+        (version >= FEATURE_PQ_EXPERIMENT && version <= FEATURE_PQ_HD_POOL);
+}
 
 enum OutputType : int
 {
@@ -105,6 +124,7 @@ enum OutputType : int
     OUTPUT_TYPE_LEGACY,
     OUTPUT_TYPE_P2SH_SEGWIT,
     OUTPUT_TYPE_BECH32,
+    OUTPUT_TYPE_MLDSA65, // explicit experimental Qt receive choice only
 
     OUTPUT_TYPE_DEFAULT = OUTPUT_TYPE_P2SH_SEGWIT
 };
@@ -736,6 +756,24 @@ private:
      */
     bool AddWatchOnly(const CScript& dest) override;
 
+    std::map<uint256, std::vector<unsigned char>> mapPQKeys;
+    uint32_t nPQNextIndex{0};
+    // Legacy fixed pool is retained for migration; v2 children are indexed
+    // by the original v1 derivation index (even receive, odd change).
+    std::vector<uint256> vPQPool;
+    std::map<uint256, uint32_t> mapPQPool;
+    std::map<uint32_t, std::pair<uint256, uint256>> mapPQChildren;
+    uint32_t nPQNext[2]{0, 0};
+    uint32_t nPQDerived[2]{0, 0};
+    bool fPQStateLoaded{false};
+    bool fPQPoolVerified{false};
+    bool fPQHistoryChecked{false};
+    bool fPQRescanRequired{false};
+    bool fPQRecovering{false};
+    bool fPQStateError{false};
+    bool DerivePQKey(uint32_t index, uint256& id, mldsa65::Key& key) const;
+    bool TopUpPQPool(uint32_t external, uint32_t internal, uint32_t target, bool pending);
+    void TrackPQOutputs(const CTransaction& tx);
     std::unique_ptr<CWalletDBWrapper> dbw;
 
     /**
@@ -903,6 +941,26 @@ public:
     bool AddCryptedKey(const CPubKey &vchPubKey, const std::vector<unsigned char> &vchCryptedSecret) override;
     //! Adds an encrypted key to the store, without saving it to disk (used by LoadWallet)
     bool LoadCryptedKey(const CPubKey &vchPubKey, const std::vector<unsigned char> &vchCryptedSecret);
+    bool LoadPQKey(const uint256& id, const std::vector<unsigned char>& record);
+    bool HasPQKeys() const;
+    bool HavePQKey(const uint256& id) const override;
+    bool PQWalletActive() const;
+    bool NewPQDestination(CTxDestination& dest, bool internal = false);
+    bool SignPQInput(const CTransaction& tx, unsigned int nIn, const CTxOut& prevout, SignatureData& data) const;
+    static constexpr uint32_t PQ_LEGACY_KEYS = 10000;
+    static constexpr uint32_t PQ_MAX_BRANCH = 0x7fffffff;
+    static constexpr uint32_t PQ_MAX_LOOKAHEAD = 100000;
+    bool LoadPQNextIndex(uint32_t next);
+    bool LoadPQPool(const std::vector<uint256>& pool);
+    bool LoadPQChild(uint32_t index, const std::pair<uint256, uint256>& record);
+    bool LoadPQState(const std::vector<uint32_t>& state);
+    bool RecoverPQAutomatically(uint32_t requested = 0);
+    bool ValidPQIndex() const;
+    uint32_t GetPQNextIndex() const;
+    uint32_t GetPQBranchIndex(bool internal) const;
+    uint32_t GetPQPoolSize(bool internal) const;
+    bool GeneratePQKey(uint256& id, bool internal);
+    bool GetPQKey(const uint256& id, mldsa65::Key& key) const;
     bool AddCScript(const CScript& redeemScript) override;
     bool LoadCScript(const CScript& redeemScript);
 
@@ -1245,6 +1303,14 @@ bool CWallet::DummySignTx(CMutableTransaction &txNew, const ContainerType &coins
         const CScript& scriptPubKey = coin.txout.scriptPubKey;
         SignatureData sigdata;
 
+        uint256 pqid;
+        if (GetMLDSA65Commitment(scriptPubKey, pqid) && HavePQKey(pqid)) {
+            // Dummy witness for size estimation only, never broadcast.
+            sigdata.scriptWitness.stack = {std::vector<unsigned char>(mldsa65::SIGNATURE_SIZE),
+                                           std::vector<unsigned char>(mldsa65::PUBLIC_KEY_SIZE)};
+            UpdateTransaction(txNew, nIn++, sigdata);
+            continue;
+        }
         if (!ProduceSignature(DummySignatureCreator(this), scriptPubKey, sigdata))
         {
             return false;

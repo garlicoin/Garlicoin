@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chainparams.h>
 #include <consensus/validation.h>
 #include <wallet/coincontrol.h>
 #include <wallet/feebumper.h>
@@ -88,6 +89,20 @@ Result CreateTransaction(const CWallet* wallet, const uint256& txid, const CCoin
         return Result::INVALID_ADDRESS_OR_KEY;
     }
     const CWalletTx& wtx = it->second;
+    for (const auto& out : wtx.tx->vout) {
+        if (!IsMLDSA65PaymentAllowed(out.scriptPubKey, chainActive.Tip(), Params().GetConsensus())) {
+            errors.push_back("ML-DSA-65 payment requires confirmed activation");
+            return Result::WALLET_ERROR;
+        }
+    }
+    for (const auto& input : wtx.tx->vin) {
+        const auto* prev = wallet->GetWalletTx(input.prevout.hash);
+        if (prev && input.prevout.n < prev->tx->vout.size() &&
+            IsMLDSA65Script(prev->tx->vout[input.prevout.n].scriptPubKey)) {
+            errors.push_back("Experimental PQ fee bump is not yet supported");
+            return Result::WALLET_ERROR;
+        }
+    }
 
     Result result = PreconditionChecks(wallet, wtx, errors);
     if (result != Result::OK) {

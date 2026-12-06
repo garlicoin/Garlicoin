@@ -7,6 +7,7 @@
 
 #include <assert.h>
 #include <string.h>
+#include <openssl/crypto.h>
 
 extern "C" {
 #include <crypto/ctaes/ctaes.c>
@@ -19,7 +20,7 @@ AES128Encrypt::AES128Encrypt(const unsigned char key[16])
 
 AES128Encrypt::~AES128Encrypt()
 {
-    memset(&ctx, 0, sizeof(ctx));
+    OPENSSL_cleanse(&ctx, sizeof(ctx));
 }
 
 void AES128Encrypt::Encrypt(unsigned char ciphertext[16], const unsigned char plaintext[16]) const
@@ -34,7 +35,7 @@ AES128Decrypt::AES128Decrypt(const unsigned char key[16])
 
 AES128Decrypt::~AES128Decrypt()
 {
-    memset(&ctx, 0, sizeof(ctx));
+    OPENSSL_cleanse(&ctx, sizeof(ctx));
 }
 
 void AES128Decrypt::Decrypt(unsigned char plaintext[16], const unsigned char ciphertext[16]) const
@@ -49,7 +50,7 @@ AES256Encrypt::AES256Encrypt(const unsigned char key[32])
 
 AES256Encrypt::~AES256Encrypt()
 {
-    memset(&ctx, 0, sizeof(ctx));
+    OPENSSL_cleanse(&ctx, sizeof(ctx));
 }
 
 void AES256Encrypt::Encrypt(unsigned char ciphertext[16], const unsigned char plaintext[16]) const
@@ -64,7 +65,7 @@ AES256Decrypt::AES256Decrypt(const unsigned char key[32])
 
 AES256Decrypt::~AES256Decrypt()
 {
-    memset(&ctx, 0, sizeof(ctx));
+    OPENSSL_cleanse(&ctx, sizeof(ctx));
 }
 
 void AES256Decrypt::Decrypt(unsigned char plaintext[16], const unsigned char ciphertext[16]) const
@@ -106,6 +107,7 @@ static int CBCEncrypt(const T& enc, const unsigned char iv[AES_BLOCKSIZE], const
         enc.Encrypt(out + written, mixed);
         written += AES_BLOCKSIZE;
     }
+    OPENSSL_cleanse(mixed, sizeof(mixed));
     return written;
 }
 
@@ -163,7 +165,7 @@ int AES256CBCEncrypt::Encrypt(const unsigned char* data, int size, unsigned char
 
 AES256CBCEncrypt::~AES256CBCEncrypt()
 {
-    memset(iv, 0, sizeof(iv));
+    OPENSSL_cleanse(iv, sizeof(iv));
 }
 
 AES256CBCDecrypt::AES256CBCDecrypt(const unsigned char key[AES256_KEYSIZE], const unsigned char ivIn[AES_BLOCKSIZE], bool padIn)
@@ -180,7 +182,7 @@ int AES256CBCDecrypt::Decrypt(const unsigned char* data, int size, unsigned char
 
 AES256CBCDecrypt::~AES256CBCDecrypt()
 {
-    memset(iv, 0, sizeof(iv));
+    OPENSSL_cleanse(iv, sizeof(iv));
 }
 
 AES128CBCEncrypt::AES128CBCEncrypt(const unsigned char key[AES128_KEYSIZE], const unsigned char ivIn[AES_BLOCKSIZE], bool padIn)
@@ -191,7 +193,7 @@ AES128CBCEncrypt::AES128CBCEncrypt(const unsigned char key[AES128_KEYSIZE], cons
 
 AES128CBCEncrypt::~AES128CBCEncrypt()
 {
-    memset(iv, 0, AES_BLOCKSIZE);
+    OPENSSL_cleanse(iv, sizeof(iv));
 }
 
 int AES128CBCEncrypt::Encrypt(const unsigned char* data, int size, unsigned char* out) const
@@ -207,7 +209,7 @@ AES128CBCDecrypt::AES128CBCDecrypt(const unsigned char key[AES128_KEYSIZE], cons
 
 AES128CBCDecrypt::~AES128CBCDecrypt()
 {
-    memset(iv, 0, AES_BLOCKSIZE);
+    OPENSSL_cleanse(iv, sizeof(iv));
 }
 
 int AES128CBCDecrypt::Decrypt(const unsigned char* data, int size, unsigned char* out) const

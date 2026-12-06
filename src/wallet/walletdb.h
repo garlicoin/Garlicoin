@@ -138,6 +138,8 @@ public:
  * database. It will be committed when the object goes out of scope.
  * Optionally (on by default) it will flush to disk as well.
  */
+using PQChildRecord = std::pair<uint32_t, std::pair<uint256, uint256>>;
+
 class CWalletDB
 {
 private:
@@ -182,6 +184,7 @@ public:
     bool WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata &keyMeta);
     bool WriteCryptedKey(const CPubKey& vchPubKey, const std::vector<unsigned char>& vchCryptedSecret, const CKeyMetadata &keyMeta);
     bool WriteMasterKey(unsigned int nID, const CMasterKey& kMasterKey);
+    bool WritePQState(const std::vector<uint32_t>& state, const std::vector<PQChildRecord>& children, bool mainnet = false);
 
     bool WriteCScript(const uint160& hash, const CScript& redeemScript);
 

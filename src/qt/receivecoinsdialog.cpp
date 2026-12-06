@@ -30,6 +30,7 @@ ReceiveCoinsDialog::ReceiveCoinsDialog(const PlatformStyle *_platformStyle, QWid
     platformStyle(_platformStyle)
 {
     ui->setupUi(this);
+    ui->useMLDSA65->hide();
 
     if (!_platformStyle->getImagesOnButtons()) {
         ui->clearButton->setIcon(QIcon());
@@ -102,6 +103,7 @@ void ReceiveCoinsDialog::setModel(WalletModel *_model)
         }
 
         ui->useBech32->setVisible(model->getDefaultAddressType() != OUTPUT_TYPE_LEGACY);
+        ui->useMLDSA65->setVisible(model->supportsPQResearch());
     }
 }
 
@@ -148,7 +150,18 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
     if (address_type != OUTPUT_TYPE_LEGACY) {
         address_type = ui->useBech32->isChecked() ? OUTPUT_TYPE_BECH32 : OUTPUT_TYPE_P2SH_SEGWIT;
     }
+    if (ui->useMLDSA65->isChecked() && model->supportsPQResearch())
+        address_type = OUTPUT_TYPE_MLDSA65;
     address = model->getAddressTableModel()->addRow(AddressTableModel::Receive, label, "", address_type);
+    if (address.isEmpty()) {
+        if (address_type == OUTPUT_TYPE_MLDSA65)
+            QMessageBox::warning(this, tr("ML-DSA-65"),
+                tr("Confirmed ML-DSA-65 activation and an encrypted, unlocked wallet are required."));
+        return;
+    }
+    if (address_type == OUTPUT_TYPE_MLDSA65)
+        QMessageBox::information(this, tr("ML-DSA-65"),
+            tr("Keep recent encrypted wallet.dat backups. The PQ keypool refills automatically and recovery follows its lookahead, like the HD wallet. Large unused gaps may require a larger keypool. Old random keys require their original backup. Do not send funds before confirmed activation."));
     SendCoinsRecipient info(address, label,
         ui->reqAmount->value(), ui->reqMessage->text());
     ReceiveRequestDialog *dialog = new ReceiveRequestDialog(this);
@@ -165,6 +178,11 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
 void ReceiveCoinsDialog::on_recentRequestsView_doubleClicked(const QModelIndex &index)
 {
     const RecentRequestsTableModel *submodel = model->getRecentRequestsTableModel();
+    if (!model->isPQPaymentAllowed(submodel->entry(index.row()).recipient.address)) {
+        QMessageBox::warning(this, tr("ML-DSA-65"),
+            tr("ML-DSA-65 payment requires confirmed activation. Do not request payments to this address yet."));
+        return;
+    }
     ReceiveRequestDialog *dialog = new ReceiveRequestDialog(this);
     dialog->setModel(model->getOptionsModel());
     dialog->setInfo(submodel->entry(index.row()).recipient);

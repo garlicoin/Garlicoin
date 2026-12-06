@@ -359,6 +359,7 @@ UniValue createrawtransaction(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid parameter, arguments 1 and 2 must be non-null");
 
     UniValue inputs = request.params[0].get_array();
+    LOCK(cs_main);
     UniValue sendTo = request.params[1].get_obj();
 
     CMutableTransaction rawTx;
@@ -430,6 +431,8 @@ UniValue createrawtransaction(const JSONRPCRequest& request)
             }
 
             CScript scriptPubKey = GetScriptForDestination(destination);
+            if (!IsMLDSA65PaymentAllowed(scriptPubKey, chainActive.Tip(), Params().GetConsensus()))
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "ML-DSA-65 payment requires confirmed activation");
             CAmount nAmount = AmountFromValue(sendTo[name_]);
 
             CTxOut out(nAmount, scriptPubKey);
@@ -646,6 +649,13 @@ UniValue combinerawtransaction(const JSONRPCRequest& request)
 
     // Use CTransaction for the constant parts of the
     // transaction to avoid rehashing.
+    {
+        LOCK(cs_main);
+        for (const auto& out : mergedTx.vout) {
+            if (!IsMLDSA65PaymentAllowed(out.scriptPubKey, chainActive.Tip(), Params().GetConsensus()))
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "ML-DSA-65 payment requires confirmed activation");
+        }
+    }
     const CTransaction txConst(mergedTx);
     // Sign what we can:
     for (unsigned int i = 0; i < mergedTx.vin.size(); i++) {
@@ -656,6 +666,8 @@ UniValue combinerawtransaction(const JSONRPCRequest& request)
         }
         const CScript& prevPubKey = coin.out.scriptPubKey;
         const CAmount& amount = coin.out.nValue;
+        if (Params().GetConsensus().MLDSA65Height >= 0 && IsMLDSA65Script(prevPubKey))
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Native ML-DSA-65 inputs require signpqrawtransaction");
 
         SignatureData sigdata;
 
@@ -885,6 +897,10 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
 
     // Use CTransaction for the constant parts of the
     // transaction to avoid rehashing.
+    for (const auto& out : mtx.vout) {
+        if (!IsMLDSA65PaymentAllowed(out.scriptPubKey, chainActive.Tip(), Params().GetConsensus()))
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "ML-DSA-65 payment requires confirmed activation");
+    }
     const CTransaction txConst(mtx);
     // Sign what we can:
     for (unsigned int i = 0; i < mtx.vin.size(); i++) {
@@ -896,6 +912,8 @@ UniValue signrawtransaction(const JSONRPCRequest& request)
         }
         const CScript& prevPubKey = coin.out.scriptPubKey;
         const CAmount& amount = coin.out.nValue;
+        if (Params().GetConsensus().MLDSA65Height >= 0 && IsMLDSA65Script(prevPubKey))
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Native ML-DSA-65 inputs require signpqrawtransaction");
 
         SignatureData sigdata;
         // Only sign SIGHASH_SINGLE if there's a corresponding output:

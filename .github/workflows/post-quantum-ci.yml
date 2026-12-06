@@ -1,0 +1,279 @@
+name: Post-Quantum Research CI
+
+on:
+  push:
+    branches: [research/ml-dsa-65, research/mldsa65-mainnet-policy, prepare/v0.18.7]
+  pull_request:
+    branches: [research/ml-dsa-65, research/mldsa65-mainnet-policy, release/v0.18.7-rc1]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pq-research-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mldsa65:
+    name: ML-DSA-65 / ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            label: linux-x86_64
+            host: x86_64-unknown-linux-gnu
+          - runner: ubuntu-22.04-arm
+            label: linux-arm64
+            host: aarch64-unknown-linux-gnu
+          - runner: macos-15-intel
+            label: macos-intel
+            host: native
+            min_os: '10.13'
+          # macOS ARM64 temporarily omitted: hosted runner repeatedly stalls.
+          # Native validation remains a release gate; restore when available.
+          - runner: ubuntu-22.04
+            label: windows-cross-build
+            host: x86_64-w64-mingw32
+    env:
+      HOST: ${{ matrix.host }}
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.min_os }}
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install Linux build tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends autoconf automake autotools-dev bsdmainutils build-essential ca-certificates ccache curl git libtool pkg-config python3
+
+      - name: Install Windows cross tools
+        if: matrix.label == 'windows-cross-build'
+        run: |
+          sudo apt-get install -y --no-install-recommends g++-mingw-w64-x86-64 mingw-w64-tools
+          sudo update-alternatives --set x86_64-w64-mingw32-gcc /usr/bin/x86_64-w64-mingw32-gcc-posix
+          sudo update-alternatives --set x86_64-w64-mingw32-g++ /usr/bin/x86_64-w64-mingw32-g++-posix
+
+      - name: Install macOS build tools
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          brew install autoconf automake libtool pkg-config make
+          test -d /Applications/Xcode_16.app/Contents/Developer
+          export DEVELOPER_DIR=/Applications/Xcode_16.app/Contents/Developer
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
+          echo "OSX_SDK_VERSION=$(xcrun --sdk macosx --show-sdk-version)" >> "$GITHUB_ENV"
+          test "$(xcrun --sdk macosx --show-sdk-version)" = 15.0
+          host="$(depends/config.guess)"
+          case "${{ matrix.label }}:$host" in macos-intel:x86_64-apple-darwin*|macos-arm64:aarch64-apple-darwin*) ;; *) exit 1;; esac
+          echo "HOST=$host" >> "$GITHUB_ENV"
+
+      # Hash only the immutable tracked dependency source tree, before build.
+      # Do not rehash generated depends files during the cache post action.
+      - name: Compute pinned dependency cache key
+        id: depends-key
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "tree=$(git rev-parse HEAD:depends)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pinned depends
+        uses: actions/cache@v4
+        with:
+          path: |
+            depends/built
+            depends/sources
+          key: pq-depends-v4-${{ matrix.label }}-${{ steps.depends-key.outputs.tree }}
+
+      - name: Build Garlicoin's pinned dependencies (Linux / Windows)
+        if: runner.os == 'Linux'
+        run: |
+          if [ "${{ matrix.label }}" = linux-x86_64 ]; then
+            make -j2 -C depends HOST="$HOST" NO_QT=1 NO_UPNP=1
+          else
+            make -j2 -C depends HOST="$HOST" NO_QT=1 NO_WALLET=1 NO_UPNP=1
+          fi
+
+      - name: Build Garlicoin's pinned dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          gmake -j3 -C depends HOST="$HOST" NO_QT=1 NO_WALLET=1 NO_UPNP=1 \
+            OSX_MIN_VERSION="$MACOSX_DEPLOYMENT_TARGET" OSX_SDK_VERSION="$OSX_SDK_VERSION" OSX_SDK="$SDKROOT" \
+            darwin_CXX="$(xcrun -f clang++) -mmacosx-version-min=$MACOSX_DEPLOYMENT_TARGET -stdlib=libc++ -Wno-error=enum-constexpr-conversion" \
+            HOST_ID_SALT=native-xcode16-enum-compat darwin_native_packages=
+
+      - name: Prepare pinned NIST ACVP vectors
+        run: bash test/pq/fetch_vectors.sh pq-fixtures
+
+      - name: Compile isolated ML-DSA research executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="$PWD/depends/$HOST"
+          test -f "$prefix/lib/libcrypto.a"
+          grep -q 'OpenSSL 3.5.10' "$prefix/include/openssl/opensslv.h"
+          mkdir -p pq-bin
+          args=(-std=c++11 -O2 -Wall -Wextra -Werror -I src -I "$prefix/include" src/crypto/mldsa.cpp src/crypto/pq_address.cpp src/bech32.cpp src/test/mldsa_tests.cpp src/test/pq_address_tests.cpp "$prefix/lib/libcrypto.a")
+          case "${{ matrix.label }}" in
+            windows-cross-build)
+              x86_64-w64-mingw32-g++ "${args[@]}" -pthread -static -lws2_32 -lgdi32 -lcrypt32 -lbcrypt -ladvapi32 -luser32 -o pq-bin/mldsa-tests.exe
+              ;;
+            macos-*)
+              xcrun clang++ "${args[@]}" -mmacosx-version-min="$MACOSX_DEPLOYMENT_TARGET" -pthread -o pq-bin/mldsa-tests
+              ;;
+            *)
+              c++ "${args[@]}" -pthread -ldl -o pq-bin/mldsa-tests
+              ;;
+          esac
+
+      - name: Run NIST KATs and address tests natively
+        if: matrix.label != 'windows-cross-build'
+        run: pq-bin/mldsa-tests pq-fixtures/keygen.txt pq-fixtures/siggen.txt pq-fixtures/sigver.txt
+
+      - name: Native PQ mutation stress and benchmark
+        if: matrix.label != 'windows-cross-build'
+        shell: bash
+        run: |
+          set -euo pipefail
+          pq-bin/mldsa-tests --stress
+          pq-bin/mldsa-tests --benchmark | tee pq-bin/benchmark.csv
+
+      - name: ASan / UBSan research wrapper and tests
+        if: matrix.label == 'linux-x86_64'
+        env:
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          set -euo pipefail
+          prefix="$PWD/depends/$HOST"
+          c++ -std=c++11 -O1 -g -Wall -Wextra -Werror -fno-omit-frame-pointer -fsanitize=address,undefined \
+            -I src -I "$prefix/include" src/crypto/mldsa.cpp src/crypto/pq_address.cpp src/bech32.cpp src/test/mldsa_tests.cpp src/test/pq_address_tests.cpp "$prefix/lib/libcrypto.a" \
+            -pthread -ldl -o pq-bin/mldsa-sanitized
+          pq-bin/mldsa-sanitized pq-fixtures/keygen.txt pq-fixtures/siggen.txt pq-fixtures/sigver.txt
+          pq-bin/mldsa-sanitized --stress
+
+      - name: Core legacy address regression and pre-activation safety
+        if: matrix.label == 'linux-x86_64'
+        run: |
+          set -euo pipefail
+          ./autogen.sh
+          CONFIG_SITE="$PWD/depends/$HOST/share/config.site" ./configure \
+            --enable-wallet --without-gui --without-miniupnpc --disable-zmq --enable-sse2 --with-libs --enable-shared
+          make -j2
+          make -j2 -C src test/test_garlicoin
+          src/test/test_garlicoin --run_test=bech32_tests
+          src/test/test_garlicoin --run_test=base58_tests
+          src/test/test_garlicoin --run_test=script_tests/mldsa65_regtest_rules
+          src/test/test_garlicoin --run_test=script_tests/mldsa65_consensus_api
+          src/test/test_garlicoin --run_test=tx_validationcache_tests/mldsa65_cache_flags_and_witness
+          test -f src/.libs/libbitcoinconsensus.so
+          # Resolve all relocations before the lengthy regtest run; fail on missing symbols.
+          python3 -c 'import ctypes; lib = ctypes.CDLL("./src/.libs/libbitcoinconsensus.so"); assert lib.bitcoinconsensus_version() == 2'
+          src/test/test_garlicoin --run_test=wallet_crypto/pq_seed_authenticated_encryption
+          src/test/test_garlicoin --run_test=wallet_crypto/secret_memory_cleanup
+          src/test/test_garlicoin --run_test=wallet_tests/pq_database_atomicity_and_structure
+
+      - name: Install functional PoW test dependency
+        if: matrix.label == 'linux-x86_64'
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Run isolated regtest consensus, mempool and encrypted wallet tests
+        if: matrix.label == 'linux-x86_64'
+        env:
+          GARLICOIN_SCRYPT: '1'
+        run: |
+          set -euo pipefail
+          python -m pip install litecoin-scrypt==1.0.2
+          export GRLC_PQ_FIXTURE_SIGNER="$PWD/pq-bin/mldsa-tests"
+          export GRLC_PQ_CONSENSUS_LIB="$PWD/src/.libs/libbitcoinconsensus.so"
+          testdir="$RUNNER_TEMP/grlc-pq-regtest"
+          if ! python test/functional/feature_mldsa65_regtest.py --srcdir="$PWD/src" --tmpdir="$testdir"; then
+            if [ -d "$testdir" ]; then
+              python test/functional/combine_logs.py "$testdir" || true
+            fi
+            exit 1
+          fi
+
+      - name: Strict standardness PQ relay and dust policy
+        if: matrix.label == 'linux-x86_64'
+        env:
+          GARLICOIN_SCRYPT: '1'
+        run: |
+          set -euo pipefail
+          testdir="$RUNNER_TEMP/grlc-pq-strict-policy"
+          if ! python test/functional/feature_mldsa65_standard_policy.py --srcdir="$PWD/src" --tmpdir="$testdir"; then
+            if [ -d "$testdir" ]; then
+              python test/functional/combine_logs.py "$testdir" || true
+            fi
+            exit 1
+          fi
+
+      - name: Published 0.18.6 P2P and wallet migration compatibility
+        if: matrix.label == 'linux-x86_64'
+        env:
+          GARLICOIN_SCRYPT: '1'
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/garlicoin-0.18.6-linux-x86_64.tar.gz"
+          curl --fail --location --retry 3 --proto '=https' \
+            -o "$archive" https://github.com/garlicoin/Garlicoin/releases/download/v0.18.6/garlicoin-0.18.6-linux-x86_64.tar.gz
+          echo "d57049f6929c4927a1819344abe717fa083ec74a1bfd2c4f6e1345273711bfbf  $archive" | sha256sum --check
+          mkdir -p "$RUNNER_TEMP/grlc-0.18.6"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/grlc-0.18.6"
+          mapfile -t binaries < <(find "$RUNNER_TEMP/grlc-0.18.6" -type f -name garlicoind)
+          test "${#binaries[@]}" -eq 1
+          export GRLC_LEGACY_DAEMON="${binaries[0]}"
+          test -x "$GRLC_LEGACY_DAEMON"
+          "$GRLC_LEGACY_DAEMON" --version
+          testdir="$RUNNER_TEMP/grlc-mixed-version-regtest"
+          if ! python test/functional/feature_mldsa65_legacy_compatibility.py --srcdir="$PWD/src" --tmpdir="$testdir"; then
+            if [ -d "$testdir" ]; then
+              python test/functional/combine_logs.py "$testdir" || true
+            fi
+            exit 1
+          fi
+
+      - name: Upload Windows test executable and public fixtures
+        if: matrix.label == 'windows-cross-build'
+        uses: actions/upload-artifact@v4
+        with:
+          name: pq-windows-native-fixture
+          path: |
+            pq-bin/mldsa-tests.exe
+            pq-fixtures/*.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  windows-native:
+    name: ML-DSA-65 / Windows x86_64 native runtime
+    needs: mldsa65
+    if: ${{ always() && !cancelled() }}
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - name: Download exact-run Windows test executable
+        uses: actions/download-artifact@v4
+        with:
+          name: pq-windows-native-fixture
+          path: pq-runtime
+      - name: Run Windows-native tests
+        shell: pwsh
+        run: |
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Expected native Windows x86_64' }
+          & .\pq-runtime\pq-bin\mldsa-tests.exe .\pq-runtime\pq-fixtures\keygen.txt .\pq-runtime\pq-fixtures\siggen.txt .\pq-runtime\pq-fixtures\sigver.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\pq-runtime\pq-bin\mldsa-tests.exe --stress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\pq-runtime\pq-bin\mldsa-tests.exe --benchmark
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

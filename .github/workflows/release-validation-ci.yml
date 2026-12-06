@@ -5,6 +5,7 @@ on:
     branches:
       - maintenance/macos-arm64
       - ci/macos-arm64-ccache-config
+      - prepare/v0.18.7
   pull_request:
     branches:
       - master
@@ -381,7 +382,7 @@ jobs:
           test -f "$prefix/lib/libcrypto.a"
           test -f "$prefix/lib/libdb_cxx-4.8.a"
           PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig" pkg-config --modversion Qt5Core | grep -qx '5.15.19'
-          grep -q 'OpenSSL 3.5.9' "$prefix/include/openssl/opensslv.h"
+          grep -q 'OpenSSL 3.5.10' "$prefix/include/openssl/opensslv.h"
 
       - name: Configure and build macOS release
         run: |
@@ -535,7 +536,7 @@ jobs:
           test -f "$prefix/lib/libcrypto.a"
           test -f "$prefix/lib/libdb_cxx-4.8.a"
           PKG_CONFIG_LIBDIR="$prefix/lib/pkgconfig" pkg-config --modversion Qt5Core | grep -qx '5.15.19'
-          grep -q 'OpenSSL 3.5.9' "$prefix/include/openssl/opensslv.h"
+          grep -q 'OpenSSL 3.5.10' "$prefix/include/openssl/opensslv.h"
 
       - name: Validate every depends archive
         run: |

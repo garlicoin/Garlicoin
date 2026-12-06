@@ -6,6 +6,7 @@
 #include <wallet/walletdb.h>
 
 #include <base58.h>
+#include <chainparams.h>
 #include <consensus/tx_verify.h>
 #include <consensus/validation.h>
 #include <fs.h>
@@ -17,6 +18,7 @@
 #include <wallet/wallet.h>
 
 #include <atomic>
+#include <cstdlib>
 
 #include <boost/thread.hpp>
 
@@ -84,6 +86,41 @@ bool CWalletDB::WriteCryptedKey(const CPubKey& vchPubKey,
     }
     EraseIC(std::make_pair(std::string("key"), vchPubKey));
     EraseIC(std::make_pair(std::string("wkey"), vchPubKey));
+    return true;
+}
+
+bool CWalletDB::WritePQState(const std::vector<uint32_t>& state, const std::vector<PQChildRecord>& children, bool mainnet)
+{
+    if (state.size() != 5 || !batch.TxnBegin()) return false;
+    // Hidden test-only fault modes. Only target issuance/refill commits,
+    // never initialization or a pending recovery scan. No effect outside
+    // explicitly opted-in regtest; validated at startup as well.
+    const std::string fault = Params().MineBlocksOnDemand() &&
+        Params().GetConsensus().MLDSA65Height >= 0 && !children.empty() && state[4] == 0
+        ? gArgs.GetArg("-regtestpqdbfault", std::string("")) : std::string();
+    if (!WriteMinVersion(PQPoolWalletFeature(mainnet)) ||
+        !WriteIC(std::string("pqstate65v2"), state)) {
+        batch.TxnAbort();
+        return false;
+    }
+    if (fault == "abort-state") {
+        batch.TxnAbort();
+        return false;
+    }
+    for (const auto& child : children) {
+        if (!WriteIC(std::make_pair(std::string("pqchild65v2"), child.first), child.second, false)) {
+            batch.TxnAbort();
+            return false;
+        }
+        if (fault == "abort-child") {
+            batch.TxnAbort();
+            return false;
+        }
+    }
+    // Intentional abrupt exit without destructors, flush or clean shutdown.
+    if (fault == "crash-before-commit") std::_Exit(86);
+    if (!batch.TxnCommit(DB_TXN_SYNC)) return false;
+    if (fault == "crash-after-commit") std::_Exit(87);
     return true;
 }
 
@@ -423,6 +460,55 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
             }
             wss.fIsEncrypted = true;
         }
+        else if (strType == "pqstate65v2")
+        {
+            std::vector<uint32_t> state;
+            ssValue >> state;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQState(state)) {
+                strErr = "Error reading PQ HD keypool state";
+                return false;
+            }
+        }
+        else if (strType == "pqchild65v2")
+        {
+            uint32_t index;
+            std::pair<uint256, uint256> record;
+            ssKey >> index;
+            ssValue >> record;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQChild(index, record)) {
+                strErr = "Error reading PQ HD child";
+                return false;
+            }
+        }
+        else if (strType == "pqpool65v1")
+        {
+            std::vector<uint256> pool;
+            ssValue >> pool;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQPool(pool)) {
+                strErr = "Error reading deterministic PQ wallet public pool";
+                return false;
+            }
+        }
+        else if (strType == "pqnext65v1")
+        {
+            uint32_t next;
+            ssValue >> next;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQNextIndex(next)) {
+                strErr = "Error reading deterministic PQ wallet counter";
+                return false;
+            }
+        }
+        else if (strType == "pqkey65v1")
+        {
+            uint256 id;
+            std::vector<unsigned char> record;
+            ssKey >> id;
+            ssValue >> record;
+            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQKey(id, record)) {
+                strErr = "Error reading encrypted PQ wallet key";
+                return false;
+            }
+        }
         else if (strType == "keymeta")
         {
             CPubKey vchPubKey;
@@ -515,7 +601,8 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
 bool CWalletDB::IsKeyType(const std::string& strType)
 {
     return (strType== "key" || strType == "wkey" ||
-            strType == "mkey" || strType == "ckey");
+            strType == "mkey" || strType == "ckey" || strType == "pqkey65v1" || strType == "pqnext65v1" || strType == "pqpool65v1" ||
+            strType == "pqstate65v2" || strType == "pqchild65v2");
 }
 
 DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
@@ -529,7 +616,9 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         int nMinVersion = 0;
         if (batch.Read((std::string)"minversion", nMinVersion))
         {
-            if (nMinVersion > CLIENT_VERSION)
+            if (nMinVersion > CLIENT_VERSION &&
+                !(IsPQWalletFeatureForNetwork(nMinVersion, Params().GetConsensus().MLDSA65Mainnet) &&
+                  Params().GetConsensus().MLDSA65Height >= 0))
                 return DB_TOO_NEW;
             pwallet->LoadMinVersion(nMinVersion);
         }
@@ -585,6 +674,12 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         result = DB_CORRUPT;
     }
 
+    if (!pwallet->ValidPQIndex() ||
+        (pwallet->HasPQKeys() && (!pwallet->IsCrypted() ||
+         !IsPQWalletFeatureForNetwork(pwallet->GetVersion(), Params().GetConsensus().MLDSA65Mainnet) ||
+         Params().GetConsensus().MLDSA65Height < 0)))
+        return DB_CORRUPT;
+
     if (fNoncriticalErrors && result == DB_LOAD_OK)
         result = DB_NONCRITICAL_ERROR;
 
@@ -632,7 +727,9 @@ DBErrors CWalletDB::FindWalletTx(std::vector<uint256>& vTxHash, std::vector<CWal
         int nMinVersion = 0;
         if (batch.Read((std::string)"minversion", nMinVersion))
         {
-            if (nMinVersion > CLIENT_VERSION)
+            if (nMinVersion > CLIENT_VERSION &&
+                !(IsPQWalletFeatureForNetwork(nMinVersion, Params().GetConsensus().MLDSA65Mainnet) &&
+                  Params().GetConsensus().MLDSA65Height >= 0))
                 return DB_TOO_NEW;
         }
 
@@ -794,6 +891,16 @@ bool CWalletDB::RecoverKeysOnlyFilter(void *callbackData, CDataStream ssKey, CDa
         LOCK(dummyWallet->cs_wallet);
         fReadOK = ReadKeyValue(dummyWallet, ssKey, ssValue,
                                dummyWss, strType, strErr);
+    }
+    // Preserve the PQ downgrade marker during key-only salvage as well.
+    if (strType == "minversion") {
+        try {
+            int version;
+            ssValue >> version;
+            return version == FEATURE_PQ_EXPERIMENT || version == FEATURE_PQ_DETERMINISTIC ||
+                   version == FEATURE_PQ_AUTORECOVERY || version == FEATURE_PQ_HD_POOL ||
+                   version == FEATURE_PQ_MAINNET_HD_POOL;
+        } catch (...) { return false; }
     }
     if (!IsKeyType(strType) && strType != "hdchain")
         return false;

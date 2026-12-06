@@ -16,6 +16,7 @@
 #include <checkpoints.h>
 #include <compat/sanity.h>
 #include <consensus/validation.h>
+#include <crypto/mldsa.h>
 #include <fs.h>
 #include <httpserver.h>
 #include <httprpc.h>
@@ -458,6 +459,7 @@ std::string HelpMessage(HelpMessageMode mode)
         strUsage += HelpMessageOpt("-limitdescendantcount=<n>", strprintf("Do not accept transactions if any ancestor would have <n> or more in-mempool descendants (default: %u)", DEFAULT_DESCENDANT_LIMIT));
         strUsage += HelpMessageOpt("-limitdescendantsize=<n>", strprintf("Do not accept transactions if any ancestor would have more than <n> kilobytes of in-mempool descendants (default: %u).", DEFAULT_DESCENDANT_SIZE_LIMIT));
         strUsage += HelpMessageOpt("-vbparams=deployment:start:end", "Use given start/end times for specified version bits deployment (regtest-only)");
+        strUsage += HelpMessageOpt("-regtestmldsaheight=<height>", "EXPERIMENTAL: enforce ML-DSA-65 native witness v1/32 from this regtest block height; permanently binds a fresh isolated regtest datadir to these rules");
     }
     strUsage += HelpMessageOpt("-debug=<category>", strprintf(_("Output debugging information (default: %u, supplying <category> is optional)"), 0) + ". " +
         _("If <category> is not supplied or if <category> = 1, output all debugging information.") + " " + _("<category> can be:") + " " + ListLogCategories() + ".");
@@ -1138,6 +1140,20 @@ bool AppInitParameterInteraction()
         fEnableReplacement = (std::find(vstrReplacementModes.begin(), vstrReplacementModes.end(), "fee") != vstrReplacementModes.end());
     }
 
+    if (gArgs.IsArgSet("-regtestmldsaheight") && !chainparams.MineBlocksOnDemand()) {
+        return InitError("Experimental ML-DSA-65 activation is regtest-only.");
+    }
+    if (gArgs.IsArgSet("-regtestmldsafailverify") &&
+        (!chainparams.MineBlocksOnDemand() || chainparams.GetConsensus().MLDSA65Height < 0))
+        return InitError("ML-DSA-65 verification fault injection requires opt-in regtest.");
+    if (gArgs.IsArgSet("-regtestpqdbfault")) {
+        const auto mode = gArgs.GetArg("-regtestpqdbfault", std::string(""));
+        if (!chainparams.MineBlocksOnDemand() || chainparams.GetConsensus().MLDSA65Height < 0 ||
+            (mode != "abort-state" && mode != "abort-child" &&
+             mode != "crash-before-commit" && mode != "crash-after-commit"))
+            return InitError("PQ database fault injection requires opt-in regtest and a valid fault mode.");
+    }
+
     if (gArgs.IsArgSet("-vbparams")) {
         // Allow overriding version bits parameters for testing
         if (!chainparams.MineBlocksOnDemand()) {
@@ -1252,6 +1268,11 @@ bool AppInitMain()
             gArgs.GetArg("-datadir", ""), fs::current_path().string());
     }
 
+    if (chainparams.GetConsensus().MLDSA65Height >= 0) {
+        if (!mldsa65::VerificationSelfTest())
+            return InitError("ML-DSA-65 startup known-answer verification failed; refusing to validate blocks.");
+        LogPrintf("ML-DSA-65 startup known-answer verification passed\n");
+    }
     InitSignatureCache();
     InitScriptExecutionCache();
 
@@ -1435,6 +1456,15 @@ bool AppInitMain()
     LogPrintf("* Using %.1fMiB for chain state database\n", nCoinDBCache * (1.0 / 1024 / 1024));
     LogPrintf("* Using %.1fMiB for in-memory UTXO set (plus up to %.1fMiB of unused mempool space)\n", nCoinCacheUsage * (1.0 / 1024 / 1024), nMempoolSizeMax * (1.0 / 1024 / 1024));
 
+    // This check must precede even a requested -reindex, chainstate wipe,
+    // prune cleanup, or the GUI's database-rebuild retry.
+    const bool bindPQRules = chainparams.NetworkIDString() == "regtest";
+    if (bindPQRules) {
+        std::string pqError;
+        if (!CheckRegtestPQRules(chainparams.GetConsensus(), nBlockTreeDBCache, pqError))
+            return InitError(pqError);
+    }
+
     bool fLoaded = false;
     while (!fLoaded && !fRequestShutdown) {
         bool fReset = fReindex;
@@ -1453,6 +1483,17 @@ bool AppInitMain()
                 // fails if it's still open from the previous loop. Close it first:
                 pblocktree.reset();
                 pblocktree.reset(new CBlockTreeDB(nBlockTreeDBCache, false, fReset));
+
+                if (bindPQRules) {
+                    // Do not turn a failed binding write/read into an
+                    // automatic reindex prompt or continue with new rules.
+                    try {
+                        if (!pblocktree->BindPQRules(chainparams.GetConsensus()))
+                            return InitError("Unable to bind regtest PQ activation configuration to block index.");
+                    } catch (const std::exception& e) {
+                        return InitError(strprintf("Unable to bind regtest PQ activation configuration to block index: %s", e.what()));
+                    }
+                }
 
                 if (fReset) {
                     pblocktree->WriteReindexing(true);

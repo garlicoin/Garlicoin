@@ -14,6 +14,8 @@
 #include <test/test_bitcoin.h>
 #include <validation.h>
 #include <wallet/coincontrol.h>
+#include <wallet/db.h>
+#include <wallet/walletdb.h>
 #include <wallet/test/wallet_test_fixture.h>
 
 #include <boost/test/unit_test.hpp>
@@ -697,6 +699,74 @@ BOOST_FIXTURE_TEST_CASE(ListCoins, ListCoinsTestingSetup)
     BOOST_CHECK_EQUAL(list.size(), 1);
     BOOST_CHECK_EQUAL(boost::get<CKeyID>(list.begin()->first).ToString(), coinbaseAddress);
     BOOST_CHECK_EQUAL(list.begin()->second.size(), 2);
+}
+
+BOOST_AUTO_TEST_CASE(pq_database_atomicity_and_structure)
+{
+    // Use real Berkeley DB operations against the fixture's isolated
+    // in-memory environment. Duplicate child insertion forces an abort
+    // after the new state and a preceding child have already been written.
+    CWalletDBWrapper dbw(&bitdb, "pq_atomic_test.dat");
+    const auto child0 = std::make_pair(uint32_t{0}, std::make_pair(uint256S("01"), uint256S("11")));
+    const auto child1 = std::make_pair(uint32_t{1}, std::make_pair(uint256S("02"), uint256S("12")));
+    const auto child2 = std::make_pair(uint32_t{2}, std::make_pair(uint256S("03"), uint256S("13")));
+    const std::vector<uint32_t> original{0, 0, 1, 1, 0};
+    const std::vector<uint32_t> advanced{1, 0, 2, 1, 0};
+    {
+        CWalletDB db(dbw, "cr+");
+        BOOST_REQUIRE(db.WritePQState(original, {child0, child1}));
+        BOOST_CHECK(!db.WritePQState(advanced, {child2, child0}));
+    }
+    {
+        CDB raw(dbw, "r+");
+        std::vector<uint32_t> stored;
+        BOOST_REQUIRE(raw.Read(std::string("pqstate65v2"), stored));
+        BOOST_CHECK(stored == original);
+        std::pair<uint256, uint256> record;
+        BOOST_REQUIRE(raw.Read(std::make_pair(std::string("pqchild65v2"), child0.first), record));
+        BOOST_CHECK(record == child0.second);
+        BOOST_REQUIRE(raw.Read(std::make_pair(std::string("pqchild65v2"), child1.first), record));
+        BOOST_CHECK(record == child1.second);
+        BOOST_CHECK(!raw.Read(std::make_pair(std::string("pqchild65v2"), child2.first), record));
+    }
+    {
+        CWalletDB db(dbw, "r+");
+        BOOST_REQUIRE(db.WritePQState(advanced, {child2}));
+    }
+    {
+        CDB raw(dbw, "r+");
+        std::vector<uint32_t> stored;
+        BOOST_REQUIRE(raw.Read(std::string("pqstate65v2"), stored));
+        BOOST_CHECK(stored == advanced);
+        std::pair<uint256, uint256> record;
+        BOOST_REQUIRE(raw.Read(std::make_pair(std::string("pqchild65v2"), child2.first), record));
+        BOOST_CHECK(record == child2.second);
+    }
+
+    // Structural loader checks: missing records, out-of-range index,
+    // duplicate commitment, malformed state, and downgrade marker.
+    CWallet wallet;
+    LOCK(wallet.cs_wallet);
+    BOOST_REQUIRE(wallet.LoadMinVersion(FEATURE_PQ_HD_POOL));
+    BOOST_CHECK(!wallet.LoadPQState({2, 0, 1, 1, 0}));
+    BOOST_CHECK(!wallet.LoadPQState({0, 0, 1, 1, 2}));
+    BOOST_REQUIRE(wallet.LoadPQState(original));
+    BOOST_CHECK(!wallet.ValidPQIndex());
+    BOOST_REQUIRE(wallet.LoadPQChild(child0.first, child0.second));
+    BOOST_CHECK(!wallet.ValidPQIndex());
+    BOOST_CHECK(!wallet.LoadPQChild(child0.first, child0.second));
+    BOOST_CHECK(!wallet.LoadPQChild(child1.first, child0.second));
+    BOOST_REQUIRE(wallet.LoadPQChild(child1.first, child1.second));
+    BOOST_CHECK(wallet.ValidPQIndex());
+    BOOST_REQUIRE(wallet.LoadPQChild(child2.first, child2.second));
+    BOOST_CHECK(!wallet.ValidPQIndex());
+
+    CWallet unmarked;
+    LOCK(unmarked.cs_wallet);
+    BOOST_REQUIRE(unmarked.LoadPQState(original));
+    BOOST_REQUIRE(unmarked.LoadPQChild(child0.first, child0.second));
+    BOOST_REQUIRE(unmarked.LoadPQChild(child1.first, child1.second));
+    BOOST_CHECK(!unmarked.ValidPQIndex());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

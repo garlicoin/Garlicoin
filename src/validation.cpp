@@ -432,7 +432,70 @@ bool CheckSequenceLocks(const CTransaction &tx, int flags, LockPoints* lp, bool 
 }
 
 // Returns the script flags which should be checked for a given block
-static unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consensus::Params& chainparams);
+// Mempool admission is based on the rules of the next candidate block,
+// not the current tip. The height is fixed on mainnet and opt-in on regtest.
+static bool MLDSA65ActiveForNextBlock(const CBlockIndex* tip, const Consensus::Params& params)
+{
+    return tip && params.MLDSA65Height >= 0 &&
+           tip->nHeight >= params.MLDSA65Height - 1 && IsWitnessEnabled(tip, params);
+}
+
+bool IsMLDSA65PaymentActive(const CBlockIndex* tip, const Consensus::Params& params)
+{
+    AssertLockHeld(cs_main);
+    return tip && params.MLDSA65Height >= 0 &&
+           tip->nHeight >= params.MLDSA65Height &&
+           IsWitnessEnabled(tip->pprev, params) && IsWitnessEnabled(tip, params);
+}
+
+bool IsMLDSA65PaymentAllowed(const CScript& script, const CBlockIndex* tip, const Consensus::Params& params)
+{
+    AssertLockHeld(cs_main);
+    // Non-opted-in chains keep the existing future-witness semantics.
+    // The experimental Bech32m address is not decoded on those chains.
+    return params.MLDSA65Height < 0 || !IsMLDSA65Script(script) ||
+           IsMLDSA65PaymentActive(tip, params);
+}
+
+static bool IsNativeMLDSA65Program(const CScript& script)
+{
+    int version;
+    std::vector<unsigned char> program;
+    return script.IsWitnessProgram(version, program) && version == 1 && program.size() == 32;
+}
+
+// Native v1/32 funding and spending are intentionally not relayed before
+// activation on opted-in regtest. Wrapped programs remain unsupported.
+static bool TouchesNativeMLDSA65(const CTransaction& tx, const CCoinsView& view)
+{
+    for (const CTxOut& out : tx.vout) {
+        if (IsNativeMLDSA65Program(out.scriptPubKey)) return true;
+    }
+    for (const CTxIn& in : tx.vin) {
+        Coin coin;
+        if (view.GetCoin(in.prevout, coin) && !coin.IsSpent() &&
+            IsNativeMLDSA65Program(coin.out.scriptPubKey)) return true;
+    }
+    return false;
+}
+
+static void RemovePrematureMLDSA65FromMempool()
+{
+    AssertLockHeld(cs_main);
+    const auto& params = Params().GetConsensus();
+    if (params.MLDSA65Height < 0 || MLDSA65ActiveForNextBlock(chainActive.Tip(), params)) return;
+    LOCK(mempool.cs);
+    const CCoinsViewMemPool view(pcoinsTip.get(), mempool);
+    std::vector<CTransactionRef> remove;
+    for (const auto& entry : mempool.mapTx) {
+        if (TouchesNativeMLDSA65(entry.GetTx(), view)) remove.push_back(entry.GetSharedTx());
+    }
+    // Collect before mutating mapTx. Recursively remove descendants, even
+    // if they themselves use legacy scripts.
+    for (const auto& tx : remove) {
+        if (mempool.exists(tx->GetHash())) mempool.removeRecursive(*tx, MemPoolRemovalReason::REORG);
+    }
+}
 
 static void LimitMempoolSize(CTxMemPool& pool, size_t limit, unsigned long age) {
     int expired = pool.Expire(GetTime() - age);
@@ -515,6 +578,8 @@ void UpdateMempoolForReorg(DisconnectedBlockTransactions &disconnectpool, bool f
 
     // We also need to remove any now-immature transactions
     mempool.removeForReorg(pcoinsTip.get(), chainActive.Tip()->nHeight + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
+    // A rewind across the PQ activation boundary invalidates relay eligibility.
+    RemovePrematureMLDSA65FromMempool();
     // Re-limit mempool size, in case we added any transactions
     LimitMempoolSize(mempool, gArgs.GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE) * 1000000, gArgs.GetArg("-mempoolexpiry", DEFAULT_MEMPOOL_EXPIRY) * 60 * 60);
 }
@@ -576,13 +641,15 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
 
     // Reject transactions with witness before segregated witness activates (override with -prematurewitness)
     bool witnessEnabled = IsWitnessEnabled(chainActive.Tip(), chainparams.GetConsensus());
+    const bool pqExperiment = chainparams.GetConsensus().MLDSA65Height >= 0;
+    const bool pqNextBlock = MLDSA65ActiveForNextBlock(chainActive.Tip(), chainparams.GetConsensus());
     if (!gArgs.GetBoolArg("-prematurewitness", false) && tx.HasWitness() && !witnessEnabled) {
         return state.DoS(0, false, REJECT_NONSTANDARD, "no-witness-yet", true);
     }
 
     // Rather not work on nonstandard transactions (unless -testnet/-regtest)
     std::string reason;
-    if (fRequireStandard && !IsStandardTx(tx, reason, witnessEnabled))
+    if (fRequireStandard && !IsStandardTx(tx, reason, witnessEnabled, pqNextBlock))
         return state.DoS(0, false, REJECT_NONSTANDARD, reason);
 
     // Only accept nLockTime-using transactions that can be mined in the next
@@ -695,7 +762,14 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
         if (tx.HasWitness() && fRequireStandard && !IsWitnessStandard(tx, view))
             return state.DoS(0, false, REJECT_NONSTANDARD, "bad-witness-nonstandard", true);
 
-        int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, STANDARD_SCRIPT_VERIFY_FLAGS);
+        if (pqExperiment && !pqNextBlock && TouchesNativeMLDSA65(tx, view)) {
+            return state.Invalid(false, REJECT_NONSTANDARD, "pq-premature");
+        }
+
+        // Account for PQ verification before any expensive signature check.
+        const unsigned int sigOpFlags = STANDARD_SCRIPT_VERIFY_FLAGS |
+                                        (pqNextBlock ? MLDSA65ScriptFlags(chainparams.GetConsensus().MLDSA65Mainnet) : 0U);
+        int64_t nSigOpsCost = GetTransactionSigOpCost(tx, view, sigOpFlags);
 
         // nModifiedFees includes any fee deltas from PrioritiseTransaction
         CAmount nModifiedFees = nFees;
@@ -899,10 +973,19 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
             scriptVerifyFlags = gArgs.GetArg("-promiscuousmempoolflags", scriptVerifyFlags);
         }
 
+        // No arbitrary flag override may enable PQ on another network or
+        // disable witness/PQ checks on an opted-in regtest.
+        scriptVerifyFlags &= ~MLDSA65ScriptFlags(true);
+        if (pqExperiment) {
+            scriptVerifyFlags |= STANDARD_SCRIPT_VERIFY_FLAGS;
+            if (pqNextBlock) scriptVerifyFlags |= MLDSA65ScriptFlags(chainparams.GetConsensus().MLDSA65Mainnet);
+        }
+
         // Check against previous transactions
         // This is done last to help prevent CPU exhaustion denial-of-service attacks.
         PrecomputedTransactionData txdata(tx);
         if (!CheckInputs(tx, state, view, true, scriptVerifyFlags, true, false, txdata)) {
+            if (state.IsError()) return false;
             // SCRIPT_VERIFY_CLEANSTACK requires SCRIPT_VERIFY_WITNESS, so we
             // need to turn both off, and compare against just turning off CLEANSTACK
             // to see if the failure is specifically due to witness validation.
@@ -931,8 +1014,19 @@ static bool AcceptToMemoryPoolWorker(const CChainParams& chainparams, CTxMemPool
         // invalid blocks (using TestBlockValidity), however allowing such
         // transactions into the mempool can be exploited as a DoS attack.
         unsigned int currentBlockScriptVerifyFlags = GetBlockScriptFlags(chainActive.Tip(), Params().GetConsensus());
+        // This cache check normally uses tip flags. The PQ rule must use
+        // the next-block boundary, including the first enforcing block.
+        if (pqExperiment) {
+            currentBlockScriptVerifyFlags &= ~MLDSA65ScriptFlags(true);
+            if (pqNextBlock) {
+                currentBlockScriptVerifyFlags |= SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS |
+                    MLDSA65ScriptFlags(chainparams.GetConsensus().MLDSA65Mainnet);
+            }
+        }
         if (!CheckInputsFromMempoolAndCache(tx, state, view, pool, currentBlockScriptVerifyFlags, true, txdata))
         {
+            // No permissive fallback for an opted-in PQ node.
+            if (pqExperiment) return false;
             // If we're using promiscuousmempoolflags, we may hit this normally
             // Check if current block has some flags that scriptVerifyFlags
             // does not before printing an ominous warning
@@ -1328,10 +1422,38 @@ void UpdateCoins(const CTransaction& tx, CCoinsViewCache& inputs, int nHeight)
     UpdateCoins(tx, inputs, txundo, nHeight);
 }
 
+static void StopForPQBackendFailure()
+{
+    LogPrintf("Fatal local ML-DSA-65 verification failure; stopping node without invalidating block\n");
+    StartShutdown();
+}
+
+// Declare this before the queue controller. Its destructor runs only
+// after the controller drains all jobs, including on early return.
+struct PQBackendFailureGuard {
+    std::atomic<bool> failed{false};
+    ~PQBackendFailureGuard() {
+        if (failed.load()) StopForPQBackendFailure();
+    }
+};
+
 bool CScriptCheck::operator()() {
     const CScript &scriptSig = ptxTo->vin[nIn].scriptSig;
     const CScriptWitness *witness = &ptxTo->vin[nIn].scriptWitness;
-    return VerifyScript(scriptSig, m_tx_out.scriptPubKey, witness, nFlags, CachingTransactionSignatureChecker(ptxTo, nIn, m_tx_out.nValue, cacheStore, *txdata), &error);
+    bool valid = VerifyScript(scriptSig, m_tx_out.scriptPubKey, witness, nFlags, CachingTransactionSignatureChecker(ptxTo, nIn, m_tx_out.nValue, cacheStore, *txdata), &error);
+    // Fault injection is explicitly restricted to opted-in regtest at startup.
+    // Only simulate failure after a real valid PQ check, never bypass validation.
+    if (valid && (nFlags & SCRIPT_VERIFY_MLDSA65) &&
+        IsNativeMLDSA65Program(m_tx_out.scriptPubKey) &&
+        gArgs.GetBoolArg("-regtestmldsafailverify", false)) {
+        error = SCRIPT_ERR_MLDSA65_INTERNAL;
+        valid = false;
+    }
+    if (error == SCRIPT_ERR_MLDSA65_INTERNAL) {
+        if (pqBackendError) pqBackendError->store(true);
+        else StopForPQBackendFailure();
+    }
+    return valid;
 }
 
 int GetSpendHeight(const CCoinsViewCache& inputs)
@@ -1417,6 +1539,8 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
                     pvChecks->push_back(CScriptCheck());
                     check.swap(pvChecks->back());
                 } else if (!check()) {
+                    if (check.GetScriptError() == SCRIPT_ERR_MLDSA65_INTERNAL)
+                        return state.Error("local-mldsa65-verification-error");
                     if (flags & STANDARD_NOT_MANDATORY_VERIFY_FLAGS) {
                         // Check whether the failure was caused by a
                         // non-mandatory script verification check, such as
@@ -1428,6 +1552,8 @@ bool CheckInputs(const CTransaction& tx, CValidationState &state, const CCoinsVi
                                 flags & ~STANDARD_NOT_MANDATORY_VERIFY_FLAGS, cacheSigStore, &txdata);
                         if (check2())
                             return state.Invalid(false, REJECT_NONSTANDARD, strprintf("non-mandatory-script-verify-flag (%s)", ScriptErrorString(check.GetScriptError())));
+                        if (check2.GetScriptError() == SCRIPT_ERR_MLDSA65_INTERNAL)
+                            return state.Error("local-mldsa65-verification-error");
                     }
                     // Failures of other flags indicate a transaction that is
                     // invalid in new blocks, e.g. an invalid P2SH. We DoS ban
@@ -1740,7 +1866,7 @@ public:
 // Protected by cs_main
 static ThresholdConditionCache warningcache[VERSIONBITS_NUM_BITS];
 
-static unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consensus::Params& consensusparams) {
+unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consensus::Params& consensusparams) {
     AssertLockHeld(cs_main);
 
     unsigned int flags = SCRIPT_VERIFY_NONE;
@@ -1769,6 +1895,9 @@ static unsigned int GetBlockScriptFlags(const CBlockIndex* pindex, const Consens
     if (IsWitnessEnabled(pindex->pprev, consensusparams)) {
         flags |= SCRIPT_VERIFY_WITNESS;
         flags |= SCRIPT_VERIFY_NULLDUMMY;
+        if (consensusparams.MLDSA65Height >= 0 && pindex->nHeight >= consensusparams.MLDSA65Height) {
+            flags |= MLDSA65ScriptFlags(consensusparams.MLDSA65Mainnet);
+        }
     }
 
     return flags;
@@ -1904,6 +2033,8 @@ bool CChainState::ConnectBlock(const CBlock& block, CValidationState& state, CBl
 
     // Get the script flags for this block
     unsigned int flags = GetBlockScriptFlags(pindex, chainparams.GetConsensus());
+    // Never skip experimental signature checks using assumevalid.
+    if (flags & SCRIPT_VERIFY_MLDSA65) fScriptChecks = true;
 
     int64_t nTime2 = GetTimeMicros(); nTimeForks += nTime2 - nTime1;
     LogPrint(BCLog::BENCH, "    - Fork checks: %.2fms [%.2fs (%.2fms/blk)]\n", MILLI * (nTime2 - nTime1), nTimeForks * MICRO, nTimeForks * MILLI / nBlocksTotal);
@@ -1911,6 +2042,9 @@ bool CChainState::ConnectBlock(const CBlock& block, CValidationState& state, CBl
     CBlockUndo blockundo;
 
     std::vector<PrecomputedTransactionData> txdata;
+    // Declared before the controller so it outlives every queued check,
+    // including the controller's destructor on early return.
+    PQBackendFailureGuard pqBackendError;
     CCheckQueueControl<CScriptCheck> control(fScriptChecks && nScriptCheckThreads ? &scriptcheckqueue : nullptr);
 
     std::vector<int> prevheights;
@@ -1968,6 +2102,7 @@ bool CChainState::ConnectBlock(const CBlock& block, CValidationState& state, CBl
             if (!CheckInputs(tx, state, view, fScriptChecks, flags, fCacheResults, fCacheResults, txdata[i], nScriptCheckThreads ? &vChecks : nullptr))
                 return error("ConnectBlock(): CheckInputs on %s failed with %s",
                     tx.GetHash().ToString(), FormatStateMessage(state));
+            for (auto& check : vChecks) check.SetPQBackendError(&pqBackendError.failed);
             control.Add(vChecks);
         }
 
@@ -1987,7 +2122,10 @@ bool CChainState::ConnectBlock(const CBlock& block, CValidationState& state, CBl
                                block.vtx[0]->GetValueOut(), blockReward),
                                REJECT_INVALID, "bad-cb-amount");
 
-    if (!control.Wait())
+    const bool checksOk = control.Wait();
+    if (pqBackendError.failed.load())
+        return state.Error("local-mldsa65-verification-error");
+    if (!checksOk)
         return state.DoS(100, error("%s: CheckQueue failed", __func__), REJECT_INVALID, "block-validation-failed");
     int64_t nTime4 = GetTimeMicros(); nTimeVerify += nTime4 - nTime2;
     LogPrint(BCLog::BENCH, "    - Verify %u txins: %.2fms (%.3fms/txin) [%.2fs (%.2fms/blk)]\n", nInputs - 1, MILLI * (nTime4 - nTime2), nInputs <= 1 ? 0 : MILLI * (nTime4 - nTime2) / (nInputs-1), nTimeVerify * MICRO, nTimeVerify * MILLI / nBlocksTotal);

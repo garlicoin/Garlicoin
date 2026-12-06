@@ -214,6 +214,16 @@
            </widget>
           </item>
           <item>
+           <widget class="QCheckBox" name="useMLDSA65">
+            <property name="toolTip">
+             <string>Post-quantum address. Requires confirmed activation and an encrypted, unlocked wallet. Keep recent encrypted wallet.dat backups.</string>
+            </property>
+            <property name="text">
+             <string>ML-DSA-65</string>
+            </property>
+           </widget>
+          </item>
+          <item>
            <spacer name="horizontalSpacer_3">
             <property name="orientation">
              <enum>Qt::Horizontal</enum>

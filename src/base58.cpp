@@ -3,6 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <base58.h>
+#include <crypto/pq_address.h>
 
 #include <bech32.h>
 #include <hash.h>
@@ -256,6 +257,8 @@ public:
         if (id.version < 1 || id.version > 16 || id.length < 2 || id.length > 40) {
             return {};
         }
+        if (m_params.GetConsensus().MLDSA65Height >= 0 && id.version == 1 && id.length == 32)
+            return pq_address::EncodeWitness(m_params.Bech32HRP(), 1, std::vector<uint8_t>(id.program, id.program+id.length));
         std::vector<unsigned char> data = {(unsigned char)id.version};
         ConvertBits<8, 5, true>(data, id.program, id.program + id.length);
         return bech32::Encode(m_params.Bech32HRP(), data);
@@ -286,6 +289,20 @@ CTxDestination DecodeDestination(const std::string& str, const CChainParams& par
         }
     }
     data.clear();
+    // Decode on opted-in regtest even during a rewind, so wallet records
+    // retain stable identities. Sending/creation is gated separately.
+    if (params.GetConsensus().MLDSA65Height >= 0) {
+        unsigned version;
+        std::vector<uint8_t> program;
+        if (pq_address::DecodeWitness(params.Bech32HRP(), str, version, program) &&
+            version == 1 && program.size() == 32) {
+            WitnessUnknown dest{};
+            dest.version = 1;
+            dest.length = 32;
+            std::copy(program.begin(), program.end(), dest.program);
+            return dest;
+        }
+    }
     auto bech = bech32::Decode(str);
     if (bech.second.size() > 0 && bech.first == params.Bech32HRP()) {
         // Bech32 decoding
@@ -312,6 +329,9 @@ CTxDestination DecodeDestination(const std::string& str, const CChainParams& par
             if (version > 16 || data.size() < 2 || data.size() > 40) {
                 return CNoDestination();
             }
+            // No old-checksum alias for the opted-in v1/32 destination.
+            if (params.GetConsensus().MLDSA65Height >= 0 && version == 1 && data.size() == 32)
+                return CNoDestination();
             WitnessUnknown unk;
             unk.version = version;
             std::copy(data.begin(), data.end(), unk.program);

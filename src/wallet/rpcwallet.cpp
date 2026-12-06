@@ -4,6 +4,11 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <amount.h>
+#include <chainparams.h>
+#include <coins.h>
+#include <crypto/pq_address.h>
+#include <consensus/tx_verify.h>
+#include <script/interpreter.h>
 #include <base58.h>
 #include <chain.h>
 #include <consensus/validation.h>
@@ -130,6 +135,115 @@ std::string AccountFromValue(const UniValue& value)
     return strAccount;
 }
 
+// Explicit raw-signing and address introspection research interface.
+static void EnsurePQWalletActive(CWallet* wallet, bool unlock)
+{
+    if (!IsMLDSA65PaymentActive(chainActive.Tip(), Params().GetConsensus()))
+        throw JSONRPCError(RPC_WALLET_ERROR, Params().GetConsensus().MLDSA65Mainnet ? "ML-DSA-65 requires confirmed mainnet activation" : "ML-DSA-65 wallet research requires active opt-in regtest");
+    if (unlock) {
+        if (!wallet->IsCrypted())
+            throw JSONRPCError(RPC_WALLET_WRONG_ENC_STATE, "ML-DSA-65 requires an encrypted wallet");
+        EnsureWalletIsUnlocked(wallet);
+    }
+}
+
+static UniValue getpqaddressinfo(const JSONRPCRequest& request)
+{
+    CWallet* const wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error("getpqaddressinfo address\nML-DSA-65 address and ownership information; not a balance query. Check pq_payment_allowed before requesting payments.");
+    LOCK2(cs_main, wallet->cs_wallet);
+    if (Params().GetConsensus().MLDSA65Height < 0)
+        throw JSONRPCError(RPC_WALLET_ERROR, Params().GetConsensus().MLDSA65Mainnet ? "ML-DSA-65 is disabled on mainnet" : "ML-DSA-65 address research requires opt-in regtest");
+    unsigned version = 0;
+    std::vector<uint8_t> commitment;
+    if (!pq_address::DecodeWitness(Params().Bech32HRP(), request.params[0].get_str(), version, commitment) ||
+        version != 1 || commitment.size() != 32)
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid ML-DSA-65 address");
+    uint256 id;
+    std::copy(commitment.begin(), commitment.end(), id.begin());
+    const CScript script = CScript() << OP_1 << std::vector<unsigned char>(commitment.begin(), commitment.end());
+    UniValue out(UniValue::VOBJ);
+    out.pushKV("scriptPubKey", HexStr(script.begin(), script.end()));
+    out.pushKV("known", wallet->HavePQKey(id));
+    out.pushKV("experimental", !Params().GetConsensus().MLDSA65Mainnet);
+    const bool active = IsMLDSA65PaymentActive(chainActive.Tip(), Params().GetConsensus());
+    out.pushKV("pq_payment_allowed", active);
+    if (!active)
+        out.pushKV("pq_warning", "ML-DSA-65 payment requires confirmed activation; do not request payments yet.");
+    return out;
+}
+
+static UniValue recoverpqkeys(const JSONRPCRequest& request)
+{
+    CWallet* const wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error("recoverpqkeys count\nRequires confirmed activation and an encrypted, unlocked wallet. Optional advanced operation: extend lookahead to count per branch (maximum 100000) and rescan if expanded. Ordinary recovery is automatic on unlock. Old random keys require their original backup.");
+    LOCK2(cs_main, wallet->cs_wallet);
+    EnsurePQWalletActive(wallet, true);
+    const int64_t count = request.params[0].get_int64();
+    const uint32_t before = wallet->GetPQNextIndex();
+    if (count < 1 || count > CWallet::PQ_MAX_LOOKAHEAD)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid PQ lookahead size");
+    if (!wallet->RecoverPQAutomatically(static_cast<uint32_t>(count)))
+        throw JSONRPCError(RPC_WALLET_ERROR, "PQ recovery failed; complete block history and a working crypto backend are required");
+    UniValue out(UniValue::VOBJ);
+    out.pushKV("next_index", static_cast<int64_t>(wallet->GetPQNextIndex()));
+    out.pushKV("restored", static_cast<int64_t>(wallet->GetPQNextIndex() - before));
+    out.pushKV("rescan_required", false);
+    return out;
+}
+
+static UniValue signpqrawtransaction(const JSONRPCRequest& request)
+{
+    CWallet* const wallet = GetWalletForJSONRPCRequest(request);
+    if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
+    if (request.fHelp || request.params.size() != 1)
+        throw std::runtime_error("signpqrawtransaction hexstring\nRequires confirmed activation and an encrypted, unlocked wallet. All inputs (maximum 16) must be confirmed native ML-DSA-65 UTXOs owned by this wallet. Does not broadcast or select coins.");
+    LOCK2(cs_main, wallet->cs_wallet);
+    EnsurePQWalletActive(wallet, true);
+    if (!wallet->RecoverPQAutomatically())
+        throw JSONRPCError(RPC_WALLET_ERROR, "Automatic PQ keypool recovery failed");
+    CMutableTransaction tx;
+    if (!DecodeHexTx(tx, request.params[0].get_str(), true, true))
+        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Invalid raw transaction");
+    const CTransaction unsignedTx(tx);
+    CValidationState state;
+    if (!CheckTransaction(unsignedTx, state) || unsignedTx.IsCoinBase() || tx.vin.size() > 16)
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid transaction or more than 16 inputs");
+    CAmount fee;
+    if (!Consensus::CheckTxInputs(unsignedTx, state, *pcoinsTip, chainActive.Height()+1, fee))
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "Inputs not available or invalid amounts");
+    const PrecomputedTransactionData txdata(unsignedTx);
+    for (unsigned int i = 0; i < tx.vin.size(); ++i) {
+        const auto& coin = pcoinsTip->AccessCoin(tx.vin[i].prevout);
+        int version;
+        std::vector<unsigned char> program;
+        if (coin.IsSpent() || !coin.out.scriptPubKey.IsWitnessProgram(version, program) ||
+            version != 1 || program.size() != 32 || !tx.vin[i].scriptSig.empty() ||
+            !tx.vin[i].scriptWitness.IsNull())
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Expected unsigned confirmed native ML-DSA-65 inputs only");
+        uint256 id;
+        std::copy(program.begin(), program.end(), id.begin());
+        mldsa65::Key key(nullptr, EVP_PKEY_free);
+        mldsa65::PublicKey pub{};
+        mldsa65::Signature sig{};
+        const auto digest = MLDSA65SignatureHash(program, unsignedTx, i, coin.out.nValue, &txdata,
+                                                 Params().GetConsensus().MLDSA65Mainnet);
+        if (!wallet->GetPQKey(id, key) || !mldsa65::ExportPublic(key, pub) ||
+            !mldsa65::Sign(key, digest.begin(), digest.size(), sig) ||
+            !mldsa65::Verify(pub.data(), pub.size(), digest.begin(), digest.size(), sig.data(), sig.size()))
+            throw JSONRPCError(RPC_WALLET_ERROR, "ML-DSA-65 key unavailable or signing failed");
+        tx.vin[i].scriptWitness.stack = {{sig.begin(), sig.end()}, {pub.begin(), pub.end()}};
+    }
+    UniValue out(UniValue::VOBJ);
+    out.pushKV("hex", EncodeHexTx(CTransaction(tx)));
+    out.pushKV("complete", true);
+    return out;
+}
+
 UniValue getnewaddress(const JSONRPCRequest& request)
 {
     CWallet * const pwallet = GetWalletForJSONRPCRequest(request);
@@ -139,13 +253,14 @@ UniValue getnewaddress(const JSONRPCRequest& request)
 
     if (request.fHelp || request.params.size() > 2)
         throw std::runtime_error(
-            "getnewaddress ( \"account\" )\n"
+            "getnewaddress ( \"account\" \"address_type\" )\n"
             "\nReturns a new Garlicoin address for receiving payments.\n"
             "If 'account' is specified (DEPRECATED), it is added to the address book \n"
             "so payments received with the address will be credited to 'account'.\n"
             "\nArguments:\n"
             "1. \"account\"        (string, optional) DEPRECATED. The account name for the address to be linked to. If not provided, the default account \"\" is used. It can also be set to the empty string \"\" to represent the default account. The account does not need to exist, it will be created if there is no account by the given name.\n"
             "2. \"address_type\"   (string, optional) The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\". Default is set by -addresstype.\n"
+            "   The explicit address_type mldsa65 requires confirmed activation and an encrypted, unlocked wallet. Keep encrypted wallet backups; deterministic recovery runs automatically on unlock.\n"
             "\nResult:\n"
             "\"address\"    (string) The new garlicoin address\n"
             "\nExamples:\n"
@@ -159,6 +274,14 @@ UniValue getnewaddress(const JSONRPCRequest& request)
     std::string strAccount;
     if (!request.params[0].isNull())
         strAccount = AccountFromValue(request.params[0]);
+
+    if (!request.params[1].isNull() && request.params[1].get_str() == "mldsa65") {
+        EnsurePQWalletActive(pwallet, true);
+        CTxDestination dest;
+        if (!pwallet->NewPQDestination(dest) || !pwallet->SetAddressBook(dest, strAccount, "receive"))
+            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to persist encrypted ML-DSA-65 address");
+        return EncodeDestination(dest);
+    }
 
     OutputType output_type = g_address_type;
     if (!request.params[1].isNull()) {
@@ -239,11 +362,12 @@ UniValue getrawchangeaddress(const JSONRPCRequest& request)
 
     if (request.fHelp || request.params.size() > 1)
         throw std::runtime_error(
-            "getrawchangeaddress\n"
+            "getrawchangeaddress ( \"address_type\" )\n"
             "\nReturns a new Garlicoin address, for receiving change.\n"
             "This is for use with raw transactions, NOT normal use.\n"
             "\nArguments:\n"
             "1. \"address_type\"           (string, optional) The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\". Default is set by -changetype.\n"
+            "   The explicit address_type mldsa65 requires confirmed activation and an encrypted, unlocked wallet.\n"
             "\nResult:\n"
             "\"address\"    (string) The address\n"
             "\nExamples:\n"
@@ -257,6 +381,13 @@ UniValue getrawchangeaddress(const JSONRPCRequest& request)
         pwallet->TopUpKeyPool();
     }
 
+    if (!request.params[0].isNull() && request.params[0].get_str() == "mldsa65") {
+        EnsurePQWalletActive(pwallet, true);
+        CTxDestination dest;
+        if (!pwallet->NewPQDestination(dest, true))
+            throw JSONRPCError(RPC_WALLET_ERROR, "Failed to persist ML-DSA-65 change key");
+        return EncodeDestination(dest);
+    }
     OutputType output_type = g_change_type != OUTPUT_TYPE_NONE ? g_change_type : g_address_type;
     if (!request.params[0].isNull()) {
         output_type = ParseOutputType(request.params[0].get_str(), output_type);
@@ -404,6 +535,8 @@ UniValue getaddressesbyaccount(const JSONRPCRequest& request)
 
 static void SendMoney(CWallet * const pwallet, const CTxDestination &address, CAmount nValue, bool fSubtractFeeFromAmount, CWalletTx& wtxNew, const CCoinControl& coin_control)
 {
+    if (!IsMLDSA65PaymentAllowed(GetScriptForDestination(address), chainActive.Tip(), Params().GetConsensus()))
+        throw JSONRPCError(RPC_WALLET_ERROR, "ML-DSA-65 payment requires confirmed activation");
     CAmount curBalance = pwallet->GetBalance();
 
     // Check amount
@@ -1122,6 +1255,8 @@ UniValue sendmany(const JSONRPCRequest& request)
         destinations.insert(dest);
 
         CScript scriptPubKey = GetScriptForDestination(dest);
+        if (!IsMLDSA65PaymentAllowed(scriptPubKey, chainActive.Tip(), Params().GetConsensus()))
+            throw JSONRPCError(RPC_WALLET_ERROR, "ML-DSA-65 payment requires confirmed activation");
         CAmount nAmount = AmountFromValue(sendTo[name_]);
         if (nAmount <= 0)
             throw JSONRPCError(RPC_TYPE_ERROR, "Invalid amount for send");
@@ -2291,6 +2426,9 @@ UniValue keypoolrefill(const JSONRPCRequest& request)
     }
 
     EnsureWalletIsUnlocked(pwallet);
+    if (pwallet->PQWalletActive() && pwallet->IsCrypted() &&
+        !pwallet->RecoverPQAutomatically(kpSize))
+        throw JSONRPCError(RPC_WALLET_ERROR, "Error refreshing PQ keypool.");
     pwallet->TopUpKeyPool(kpSize);
 
     if (pwallet->GetKeyPoolSize() < kpSize) {
@@ -2374,6 +2512,10 @@ UniValue walletpassphrase(const JSONRPCRequest& request)
             "walletpassphrase <passphrase> <timeout>\n"
             "Stores the wallet decryption key in memory for <timeout> seconds.");
 
+    if (!pwallet->RecoverPQAutomatically()) {
+        pwallet->Lock();
+        throw JSONRPCError(RPC_WALLET_ERROR, "Automatic PQ recovery failed; complete block history and a working crypto backend are required");
+    }
     pwallet->TopUpKeyPool();
 
     pwallet->nRelockTime = GetTime() + nSleepTime;
@@ -2768,7 +2910,12 @@ UniValue getwalletinfo(const JSONRPCRequest& request)
             "  \"keypoolsize_hd_internal\": xxxx, (numeric) how many new keys are pre-generated for internal use (used for change outputs, only appears if the wallet is using this feature, otherwise external keys are used)\n"
             "  \"unlocked_until\": ttt,           (numeric) the timestamp in seconds since epoch (midnight Jan 1 1970 GMT) that the wallet is unlocked for transfers, or 0 if the wallet is locked\n"
             "  \"paytxfee\": x.xxxx,              (numeric) the transaction fee configuration, set in " + CURRENCY_UNIT + "/kB\n"
-            "  \"hdmasterkeyid\": \"<hash160>\"     (string, optional) the Hash160 of the HD master pubkey (only present when HD is enabled)\n"
+            "  \"hdmasterkeyid\": \"<hash160>\",    (string, optional) the Hash160 of the HD master pubkey (only present when HD is enabled)\n"
+            "  \"pq_next_index\": xxxxx,           (numeric, optional) next PQ key index\n"
+            "  \"pq_next_external\": xxxxx,        (numeric, optional) next PQ receive branch index\n"
+            "  \"pq_next_internal\": xxxxx,        (numeric, optional) next PQ change branch index\n"
+            "  \"pq_keypoolsize\": xxxxx,           (numeric, optional) available PQ receive keys\n"
+            "  \"pq_keypoolsize_hd_internal\": xxxxx (numeric, optional) available PQ change keys\n"
             "}\n"
             "\nExamples:\n"
             + HelpExampleCli("getwalletinfo", "")
@@ -2792,6 +2939,13 @@ UniValue getwalletinfo(const JSONRPCRequest& request)
     obj.push_back(Pair("unconfirmed_balance", ValueFromAmount(pwallet->GetUnconfirmedBalance())));
     obj.push_back(Pair("immature_balance",    ValueFromAmount(pwallet->GetImmatureBalance())));
     obj.push_back(Pair("txcount",       (int)pwallet->mapWallet.size()));
+    if (Params().GetConsensus().MLDSA65Height >= 0) {
+        obj.push_back(Pair("pq_next_index", static_cast<int64_t>(pwallet->GetPQNextIndex())));
+        obj.push_back(Pair("pq_next_external", static_cast<int64_t>(pwallet->GetPQBranchIndex(false))));
+        obj.push_back(Pair("pq_next_internal", static_cast<int64_t>(pwallet->GetPQBranchIndex(true))));
+        obj.push_back(Pair("pq_keypoolsize", static_cast<int64_t>(pwallet->GetPQPoolSize(false))));
+        obj.push_back(Pair("pq_keypoolsize_hd_internal", static_cast<int64_t>(pwallet->GetPQPoolSize(true))));
+    }
     obj.push_back(Pair("keypoololdest", pwallet->GetOldestKeyPoolTime()));
     obj.push_back(Pair("keypoolsize", (int64_t)kpExternalSize));
     CKeyID masterKeyID = pwallet->GetHDChain().masterKeyID;
@@ -3066,6 +3220,7 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
                             "     \"changeAddress\"          (string, optional, default pool address) The garlicoin address to receive the change\n"
                             "     \"changePosition\"         (numeric, optional, default random) The index of the change output\n"
                             "     \"change_type\"            (string, optional) The output type to use. Only valid if changeAddress is not specified. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\". Default is set by -changetype.\n"
+            "   The explicit address_type mldsa65 requires confirmed activation and an encrypted, unlocked wallet.\n"
                             "     \"includeWatching\"        (boolean, optional, default false) Also select inputs which are watch only\n"
                             "     \"lockUnspents\"           (boolean, optional, default false) Lock selected unspent outputs\n"
                             "     \"feeRate\"                (numeric, optional, default not set: makes wallet determine the fee) Set a specific fee rate in " + CURRENCY_UNIT + "/kB\n"
@@ -3551,6 +3706,9 @@ static const CRPCCommand commands[] =
     { "wallet",             "getaddressesbyaccount",    &getaddressesbyaccount,    {"account"} },
     { "wallet",             "getbalance",               &getbalance,               {"account","minconf","include_watchonly"} },
     { "wallet",             "getnewaddress",            &getnewaddress,            {"account","address_type"} },
+    { "wallet",             "getpqaddressinfo",         &getpqaddressinfo,         {"address"} },
+    { "wallet",             "recoverpqkeys",            &recoverpqkeys,            {"count"} },
+    { "wallet",             "signpqrawtransaction",     &signpqrawtransaction,     {"hexstring"} },
     { "wallet",             "getrawchangeaddress",      &getrawchangeaddress,      {"address_type"} },
     { "wallet",             "getreceivedbyaccount",     &getreceivedbyaccount,     {"account","minconf"} },
     { "wallet",             "getreceivedbyaddress",     &getreceivedbyaddress,     {"address","minconf"} },

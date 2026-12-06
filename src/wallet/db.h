@@ -336,11 +336,11 @@ public:
         return true;
     }
 
-    bool TxnCommit()
+    bool TxnCommit(unsigned int flags = 0)
     {
         if (!pdb || !activeTxn)
             return false;
-        int ret = activeTxn->commit(0);
+        int ret = activeTxn->commit(flags);
         activeTxn = nullptr;
         return (ret == 0);
     }

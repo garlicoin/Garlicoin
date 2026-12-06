@@ -3,6 +3,8 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <consensus/validation.h>
+#include <consensus/tx_verify.h>
+#include <crypto/mldsa.h>
 #include <key.h>
 #include <validation.h>
 #include <miner.h>
@@ -366,6 +368,97 @@ BOOST_FIXTURE_TEST_CASE(checkinputs_test, TestChain100Setup)
         // Should get 2 script checks back -- caching is on a whole-transaction basis.
         BOOST_CHECK_EQUAL(scriptchecks.size(), 2);
     }
+}
+
+// Exercise the real whole-transaction script cache. Native PQ verification
+// is not routed through the legacy ECDSA-only signature cache.
+BOOST_FIXTURE_TEST_CASE(mldsa65_cache_flags_and_witness, TestingSetup)
+{
+    LOCK(cs_main);
+    InitScriptExecutionCache();
+    mldsa65::Seed seed{};
+    seed.fill(0x73);
+    auto key = mldsa65::FromSeed(seed);
+    mldsa65::PublicKey pub{};
+    mldsa65::KeyHash commitment{};
+    BOOST_REQUIRE(bool(key) && mldsa65::ExportPublic(key, pub) && mldsa65::PublicKeyHash(pub, commitment));
+    const std::vector<unsigned char> program(commitment.begin(), commitment.end());
+    const CScript script = CScript() << OP_1 << program;
+    const unsigned int legacy = SCRIPT_VERIFY_P2SH | SCRIPT_VERIFY_WITNESS;
+    const unsigned int active = legacy | SCRIPT_VERIFY_MLDSA65;
+    CCoinsView base;
+    CCoinsViewCache view(&base);
+    CMutableTransaction spend;
+    spend.vin.resize(2);
+    spend.vout.resize(1);
+    spend.vout[0] = CTxOut(190000, CScript() << OP_TRUE);
+    for (unsigned i = 0; i < 2; ++i) {
+        spend.vin[i].prevout = COutPoint(uint256S("1234567890"), i);
+        view.AddCoin(spend.vin[i].prevout, Coin(CTxOut(100000, script), 1, false), false);
+    }
+    auto check = [&](const CMutableTransaction& mtx, unsigned flags, bool store, std::vector<CScriptCheck>* checks) {
+        const CTransaction tx(mtx);
+        PrecomputedTransactionData data(tx);
+        CValidationState state;
+        // Queued checks are only counted here; they reference local tx/data
+        // and must never be executed outside this lambda.
+        return CheckInputs(tx, state, view, true, flags, true, store, data, checks);
+    };
+    BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spend), view, legacy), 0);
+    BOOST_CHECK_EQUAL(GetTransactionSigOpCost(CTransaction(spend), view, active), 2 * MLDSA65_SIGOP_COST);
+    BOOST_REQUIRE(check(spend, legacy, true, nullptr));
+    std::vector<CScriptCheck> queued;
+    BOOST_REQUIRE(check(spend, legacy, true, &queued));
+    BOOST_CHECK(queued.empty());
+    BOOST_CHECK(!check(spend, active, true, nullptr)); // cannot reuse preactivation cache
+    queued.clear();
+    BOOST_REQUIRE(check(spend, active, true, &queued));
+    BOOST_CHECK_EQUAL(queued.size(), 2U);
+    for (unsigned i = 0; i < 2; ++i) {
+        const auto digest = MLDSA65SignatureHash(program, CTransaction(spend), i, 100000);
+        mldsa65::Signature sig{};
+        BOOST_REQUIRE(mldsa65::Sign(key, digest.begin(), digest.size(), sig));
+        spend.vin[i].scriptWitness.stack = {{sig.begin(), sig.end()}, {pub.begin(), pub.end()}};
+    }
+    BOOST_REQUIRE(check(spend, active, true, nullptr));
+    queued.clear();
+    BOOST_REQUIRE(check(spend, active, true, &queued));
+    BOOST_CHECK(queued.empty());
+    auto bad = spend;
+    bad.vin[1].scriptWitness.stack[0][0] ^= 1;
+    BOOST_CHECK(CTransaction(bad).GetHash() == CTransaction(spend).GetHash());
+    BOOST_CHECK(CTransaction(bad).GetWitnessHash() != CTransaction(spend).GetWitnessHash());
+    BOOST_CHECK(!check(bad, active, true, nullptr));
+    queued.clear();
+    BOOST_REQUIRE(check(bad, active, true, &queued));
+    BOOST_CHECK_EQUAL(queued.size(), 2U); // failed second input cannot cache whole tx
+    queued.clear();
+    BOOST_REQUIRE(check(spend, active, false, &queued)); // mark success discardable
+    BOOST_CHECK(queued.empty());
+    queued.clear();
+    // CuckooCache::contains(e, true) marks a slot discardable; it does
+    // not erase its value. Without intervening inserts it remains a hit.
+    BOOST_REQUIRE(check(spend, active, false, &queued));
+    BOOST_CHECK(queued.empty());
+
+    // A cold cache / different witness still requires real checks.
+    // Use a fresh valid signature with a different committed message
+    // (changed output amount) to avoid depending on random eviction.
+    auto fresh = spend;
+    fresh.vout[0].nValue -= 1;
+    for (unsigned i = 0; i < fresh.vin.size(); ++i) {
+        const auto digest = MLDSA65SignatureHash(program, CTransaction(fresh), i, 100000);
+        mldsa65::Signature sig{};
+        BOOST_REQUIRE(mldsa65::Sign(key, digest.begin(), digest.size(), sig));
+        fresh.vin[i].scriptWitness.stack[0].assign(sig.begin(), sig.end());
+    }
+    queued.clear();
+    BOOST_REQUIRE(check(fresh, active, false, &queued));
+    BOOST_CHECK_EQUAL(queued.size(), 2U);
+    BOOST_REQUIRE(check(fresh, active, false, nullptr));
+    queued.clear();
+    BOOST_REQUIRE(check(fresh, active, false, &queued));
+    BOOST_CHECK_EQUAL(queued.size(), 2U); // no-store verification did not insert
 }
 
 BOOST_AUTO_TEST_SUITE_END()

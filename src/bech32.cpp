@@ -114,22 +114,21 @@ data ExpandHRP(const std::string& hrp)
     return ret;
 }
 
-/** Verify a checksum. */
-bool VerifyChecksum(const std::string& hrp, const data& values)
+/** BIP173 and BIP350 use the same polynomial with distinct constants. */
+bech32::Encoding VerifyChecksum(const std::string& hrp, const data& values)
 {
-    // PolyMod computes what value to xor into the final values to make the checksum 0. However,
-    // if we required that the checksum was 0, it would be the case that appending a 0 to a valid
-    // list of values would result in a new valid list. For that reason, Bech32 requires the
-    // resulting checksum to be 1 instead.
-    return PolyMod(Cat(ExpandHRP(hrp), values)) == 1;
+    const uint32_t mod = PolyMod(Cat(ExpandHRP(hrp), values));
+    if (mod == 1) return bech32::Encoding::BECH32;
+    if (mod == 0x2bc830a3) return bech32::Encoding::BECH32M;
+    return bech32::Encoding::INVALID;
 }
 
 /** Create a checksum. */
-data CreateChecksum(const std::string& hrp, const data& values)
+data CreateChecksum(const std::string& hrp, const data& values, uint32_t constant)
 {
     data enc = Cat(ExpandHRP(hrp), values);
     enc.resize(enc.size() + 6); // Append 6 zeroes
-    uint32_t mod = PolyMod(enc) ^ 1; // Determine what to XOR into those 6 zeroes.
+    uint32_t mod = PolyMod(enc) ^ constant; // Determine what to XOR into those 6 zeroes.
     data ret(6);
     for (size_t i = 0; i < 6; ++i) {
         // Convert the 5-bit groups in mod to checksum values.
@@ -145,7 +144,7 @@ namespace bech32
 
 /** Encode a Bech32 string. */
 std::string Encode(const std::string& hrp, const data& values) {
-    data checksum = CreateChecksum(hrp, values);
+    data checksum = CreateChecksum(hrp, values, 1);
     data combined = Cat(values, checksum);
     std::string ret = hrp + '1';
     ret.reserve(ret.size() + combined.size());
@@ -155,8 +154,26 @@ std::string Encode(const std::string& hrp, const data& values) {
     return ret;
 }
 
-/** Decode a Bech32 string. */
-std::pair<std::string, data> Decode(const std::string& str) {
+std::string EncodeWithEncoding(Encoding encoding, const std::string& hrp, const data& values)
+{
+    if (encoding != Encoding::BECH32 && encoding != Encoding::BECH32M) return {};
+    if (hrp.empty() || hrp.size() > 83 || values.size() > 83 - hrp.size()) return {};
+    for (unsigned char c : hrp) {
+        if (c < 33 || c > 126 || (c >= 'A' && c <= 'Z')) return {};
+    }
+    for (uint8_t v : values) {
+        if (v > 31) return {};
+    }
+    const uint32_t constant = encoding == Encoding::BECH32 ? 1 : 0x2bc830a3;
+    const data combined = Cat(values, CreateChecksum(hrp, values, constant));
+    std::string ret = hrp + '1';
+    for (uint8_t v : combined) ret += CHARSET[v];
+    return ret;
+}
+
+/** Decode either checksum format; callers must enforce the witness version. */
+Decoded DecodeAny(const std::string& str) {
+    if (str.size() > 90) return {};
     bool lower = false, upper = false;
     for (size_t i = 0; i < str.size(); ++i) {
         unsigned char c = str[i];
@@ -182,10 +199,21 @@ std::pair<std::string, data> Decode(const std::string& str) {
     for (size_t i = 0; i < pos; ++i) {
         hrp += LowerCase(str[i]);
     }
-    if (!VerifyChecksum(hrp, values)) {
-        return {};
-    }
-    return {hrp, data(values.begin(), values.end() - 6)};
+    const Encoding encoding = VerifyChecksum(hrp, values);
+    if (encoding == Encoding::INVALID) return {};
+    Decoded result;
+    result.encoding = encoding;
+    result.hrp = hrp;
+    result.data.assign(values.begin(), values.end() - 6);
+    return result;
+}
+
+/** Legacy callers intentionally reject Bech32m. */
+std::pair<std::string, data> Decode(const std::string& str)
+{
+    const auto decoded = DecodeAny(str);
+    if (decoded.encoding != Encoding::BECH32) return {};
+    return {decoded.hrp, decoded.data};
 }
 
 } // namespace bech32

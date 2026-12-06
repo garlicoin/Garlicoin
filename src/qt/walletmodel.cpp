@@ -15,6 +15,7 @@
 
 #include <base58.h>
 #include <chain.h>
+#include <chainparams.h>
 #include <keystore.h>
 #include <validation.h>
 #include <net.h> // for g_connman
@@ -215,6 +216,11 @@ WalletModel::SendCoinsReturn WalletModel::prepareTransaction(WalletModelTransact
         {
             return InvalidAddress;
         }
+        if (!isPQPaymentAllowed(rcp.address)) {
+            Q_EMIT message(tr("Send Coins"), tr("ML-DSA-65 payment requires confirmed activation."),
+                         CClientUIInterface::MSG_ERROR);
+            return TransactionCreationFailed;
+        }
         if(rcp.amount <= 0)
         {
             return InvalidAmount;
@@ -380,7 +386,7 @@ bool WalletModel::setWalletEncrypted(bool encrypted, const SecureString &passphr
     }
 }
 
-bool WalletModel::setWalletLocked(bool locked, const SecureString &passPhrase)
+bool WalletModel::setWalletLocked(bool locked, const SecureString &passPhrase, QString* error)
 {
     if(locked)
     {
@@ -389,8 +395,15 @@ bool WalletModel::setWalletLocked(bool locked, const SecureString &passPhrase)
     }
     else
     {
-        // Unlock
-        return wallet->Unlock(passPhrase);
+        // Use the same automatic recovery path as walletpassphrase.
+        LOCK2(cs_main, wallet->cs_wallet);
+        if (!wallet->Unlock(passPhrase)) return false;
+        if (!wallet->RecoverPQAutomatically()) {
+            wallet->Lock();
+            if (error) *error = tr("Automatic post-quantum wallet recovery failed. Complete block history and a working cryptographic backend are required.");
+            return false;
+        }
+        return true;
     }
 }
 
@@ -689,6 +702,18 @@ bool WalletModel::isWalletEnabled()
 bool WalletModel::hdEnabled() const
 {
     return wallet->IsHDEnabled();
+}
+
+bool WalletModel::isPQPaymentAllowed(const QString& address) const
+{
+    LOCK(cs_main);
+    return IsMLDSA65PaymentAllowed(GetScriptForDestination(DecodeDestination(address.toStdString())),
+                                  chainActive.Tip(), Params().GetConsensus());
+}
+
+bool WalletModel::supportsPQResearch() const
+{
+    return Params().GetConsensus().MLDSA65Height >= 0;
 }
 
 OutputType WalletModel::getDefaultAddressType() const

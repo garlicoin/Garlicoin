@@ -105,6 +105,12 @@ private:
     friend class CCoinsViewDB;
 };
 
+/** Bind/check the regtest PQ rules before any block index or chainstate wipe.
+ *  Called under the datadir lock, after applying versionbits overrides.
+ *  A configuration error is fatal, not an invitation to reindex.
+ */
+bool CheckRegtestPQRules(const Consensus::Params& params, size_t cacheSize, std::string& error);
+
 /** Access to the block database (blocks/index/) */
 class CBlockTreeDB : public CDBWrapper
 {
@@ -123,6 +129,7 @@ public:
     bool WriteTxIndex(const std::vector<std::pair<uint256, CDiskTxPos> > &vect);
     bool WriteFlag(const std::string &name, bool fValue);
     bool ReadFlag(const std::string &name, bool &fValue);
+    bool BindPQRules(const Consensus::Params& params);
     bool LoadBlockIndexGuts(const Consensus::Params& consensusParams, std::function<CBlockIndex*(const uint256&)> insertBlockIndex);
 };
 

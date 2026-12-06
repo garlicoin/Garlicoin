@@ -155,7 +155,7 @@ public:
     // Wallet encryption
     bool setWalletEncrypted(bool encrypted, const SecureString &passphrase);
     // Passphrase only needed when unlocking
-    bool setWalletLocked(bool locked, const SecureString &passPhrase=SecureString());
+    bool setWalletLocked(bool locked, const SecureString &passPhrase=SecureString(), QString* error=nullptr);
     bool changePassphrase(const SecureString &oldPass, const SecureString &newPass);
     // Wallet backup
     bool backupWallet(const QString &filename);
@@ -208,6 +208,8 @@ public:
     bool hdEnabled() const;
 
     OutputType getDefaultAddressType() const;
+    bool supportsPQResearch() const;
+    bool isPQPaymentAllowed(const QString& address) const;
 
     int getDefaultConfirmTarget() const;
 

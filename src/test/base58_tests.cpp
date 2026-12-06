@@ -8,7 +8,12 @@
 #include <test/data/base58_keys_invalid.json.h>
 #include <test/data/base58_keys_valid.json.h>
 
+#include <chain.h>
+#include <chainparams.h>
 #include <key.h>
+#include <script/interpreter.h>
+#include <sync.h>
+#include <validation.h>
 #include <script/script.h>
 #include <test/test_bitcoin.h>
 #include <uint256.h>
@@ -203,5 +208,58 @@ BOOST_AUTO_TEST_CASE(base58_keys_invalid)
     }
 }
 
+
+// Mainnet can decode Bech32m addresses before activation; payment is gated separately.
+BOOST_AUTO_TEST_CASE(pq_address_network_configuration)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    const auto test = CreateChainParams(CBaseChainParams::TESTNET);
+    const auto reg = CreateChainParams(CBaseChainParams::REGTEST);
+    BOOST_CHECK_EQUAL(main->GetConsensus().MLDSA65Height, 6860000);
+    BOOST_CHECK(main->GetConsensus().MLDSA65Mainnet);
+    BOOST_CHECK_EQUAL(test->GetConsensus().MLDSA65Height, -1);
+    BOOST_CHECK(!test->GetConsensus().MLDSA65Mainnet);
+    BOOST_CHECK_EQUAL(reg->GetConsensus().MLDSA65Height, -1);
+    BOOST_CHECK(!reg->GetConsensus().MLDSA65Mainnet);
+    BOOST_CHECK(IsValidDestinationString("grlc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sp5hcr0", *main));
+    BOOST_CHECK(!IsValidDestinationString("tgrlc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0s74rmyy", *test));
+    BOOST_CHECK(!IsValidDestinationString("rgrlc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slekf58", *reg));
+    BOOST_CHECK(IsValidDestinationString("grlc1qqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0strh3mn", *main));
+}
+
+BOOST_AUTO_TEST_CASE(pq_mainnet_activation_boundary)
+{
+    const auto main = CreateChainParams(CBaseChainParams::MAIN);
+    auto params = main->GetConsensus();
+    const int height = params.MLDSA65Height;
+    BOOST_REQUIRE_EQUAL(height, 6860000);
+    BOOST_REQUIRE(params.MLDSA65Mainnet);
+
+    // Synthetic indices at the real activation height. Model already-active
+    // mainnet CSV and SegWit without building millions of historical indices.
+    params.vDeployments[Consensus::DEPLOYMENT_CSV].nStartTime = Consensus::BIP9Deployment::ALWAYS_ACTIVE;
+    params.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nStartTime = Consensus::BIP9Deployment::ALWAYS_ACTIVE;
+    CBlockIndex before, activation, after;
+    before.nHeight = height - 1;
+    activation.nHeight = height;
+    activation.pprev = &before;
+    after.nHeight = height + 1;
+    after.pprev = &activation;
+
+    const unsigned int pqFlags = SCRIPT_VERIFY_MLDSA65 | SCRIPT_VERIFY_MLDSA65_MAINNET;
+    const CScript pqScript = CScript() << OP_1 << std::vector<unsigned char>(32, 1);
+    const CScript legacyScript = CScript() << OP_TRUE;
+    LOCK(cs_main);
+    BOOST_CHECK_EQUAL(GetBlockScriptFlags(&before, params) & pqFlags, 0U);
+    BOOST_CHECK_EQUAL(GetBlockScriptFlags(&activation, params) & pqFlags, pqFlags);
+    BOOST_CHECK_EQUAL(GetBlockScriptFlags(&after, params) & pqFlags, pqFlags);
+    BOOST_CHECK(!IsMLDSA65PaymentAllowed(pqScript, nullptr, params));
+    BOOST_CHECK(!IsMLDSA65PaymentAllowed(pqScript, &before, params));
+    BOOST_CHECK(IsMLDSA65PaymentAllowed(legacyScript, &before, params));
+    BOOST_CHECK(IsMLDSA65PaymentAllowed(pqScript, &activation, params));
+    BOOST_CHECK(IsMLDSA65PaymentAllowed(pqScript, &after, params));
+    // Rewind below the activation height closes the wallet payment gate.
+    BOOST_CHECK(!IsMLDSA65PaymentAllowed(pqScript, &before, params));
+}
 
 BOOST_AUTO_TEST_SUITE_END()
