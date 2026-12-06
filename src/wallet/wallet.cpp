@@ -417,7 +417,7 @@ bool CWallet::PQWalletActive() const
 bool CWallet::NewPQDestination(CTxDestination& dest, bool internal)
 {
     LOCK2(cs_main, cs_wallet);
-    if (!PQWalletActive() || IsLocked() || !RecoverPQAutomatically()) return false;
+    if (!PQWalletActive() || IsLocked() || !PreparePQPool()) return false;
     uint256 id;
     if (!GeneratePQKey(id, internal)) return false;
     WitnessUnknown pq{};
@@ -650,13 +650,59 @@ void CWallet::TrackPQOutputs(const CTransaction& tx)
     }
 }
 
-bool CWallet::RecoverPQIfInitialized(uint32_t requested)
+bool CWallet::PQNeedsRecovery() const
+{
+    LOCK(cs_wallet);
+    return fPQRescanRequired || fPQRecovering || fPQStateError;
+}
+
+bool CWallet::PreparePQIfInitialized(uint32_t requested)
 {
     LOCK2(cs_main, cs_wallet);
     if (!PQWalletActive() || !HasPQKeys()) return true;
-    if (RecoverPQAutomatically(requested)) return true;
-    LogPrintf("Automatic ML-DSA-65 recovery failed; PQ operations unavailable until recovery succeeds\n");
-    return false;
+    return PreparePQPoolInternal(requested, false);
+}
+
+bool CWallet::PreparePQPool(uint32_t requested)
+{
+    LOCK2(cs_main, cs_wallet);
+    return PreparePQPoolInternal(requested, false);
+}
+
+bool CWallet::PreparePQPoolInternal(uint32_t requested, bool recovery)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(cs_wallet);
+    if (!PQWalletActive()) return false;
+    if (!IsCrypted() || IsLocked() || fPQStateError ||
+        (!recovery && (fPQRecovering || fPQRescanRequired)) ||
+        nWalletVersion > PQPoolWalletFeature(Params().GetConsensus().MLDSA65Mainnet) ||
+        requested > PQ_MAX_LOOKAHEAD) return false;
+    const uint32_t target = PQPoolTarget(requested);
+    if (!fPQStateLoaded) {
+        // Fresh issuance does not examine chain history. A restored backup
+        // without PQ records is indistinguishable from first use; the user
+        // must explicitly recover it before generating further addresses.
+        // Old experimental records are migrated only by explicit recovery.
+        if (!recovery && HasPQKeys()) return false;
+        if (!TopUpPQPool((nPQNextIndex + 1) / 2, nPQNextIndex / 2, target, recovery)) return false;
+        fPQPoolVerified = true;
+    }
+    if (!fPQPoolVerified) {
+        for (const auto& entry : mapPQChildren) {
+            uint256 tag;
+            if (!PQChildTag(entry.first, entry.second.first, tag, Params().GetConsensus().MLDSA65Mainnet) || tag != entry.second.second) return false;
+        }
+        fPQPoolVerified = true;
+    }
+    if (!fPQHistoryChecked) {
+        for (const auto& entry : mapWallet) TrackPQOutputs(*entry.second.tx);
+        if (fPQStateError) return false;
+        fPQHistoryChecked = true;
+    }
+    if (!recovery && fPQRescanRequired) return false;
+    // Routine pool extension and issuance do not scan previous blocks.
+    return TopUpPQPool(nPQNext[0], nPQNext[1], target, recovery);
 }
 
 CBlockIndex* CWallet::PQRecoveryStart(CBlockIndex* tip, int activationHeight, bool fullHistory)
@@ -679,67 +725,68 @@ bool CWallet::PQRecoveryRangeAvailable(const CBlockIndex* tip, const CBlockIndex
     return false;
 }
 
-bool CWallet::RecoverPQAutomatically(uint32_t requested, bool fullHistory)
+bool CWallet::RecoverPQKeys(uint32_t requested, bool fullHistory)
 {
-    LOCK2(cs_main, cs_wallet);
-    if (!PQWalletActive()) return true;
-    if (!IsCrypted() || IsLocked() || fPQStateError || fPQRecovering ||
-        nWalletVersion > PQPoolWalletFeature(Params().GetConsensus().MLDSA65Mainnet) || requested > PQ_MAX_LOOKAHEAD) return false;
-    const uint32_t target = PQPoolTarget(requested);
-    CBlockIndex* const tip = chainActive.Tip();
-    CBlockIndex* const start = PQRecoveryStart(tip, Params().GetConsensus().MLDSA65Height, fullHistory);
-    if (!start) return false;
-    // Explicit historical recovery must not change state when its required
-    // history is unavailable. For ordinary recovery, pre-activation blocks
-    // are not required: supported PQ address issuance starts at activation.
-    if (fullHistory && !PQRecoveryRangeAvailable(tip, start)) return false;
-    struct RecoveryGuard {
-        bool& active;
-        explicit RecoveryGuard(bool& flag) : active(flag) { active = true; }
-        ~RecoveryGuard() { active = false; }
-    } guard(fPQRecovering);
-
-    if (!fPQStateLoaded) {
-        // Do not migrate a legacy wallet on a pruned node that cannot
-        // complete the initial recovery scan.
-        if (!PQRecoveryRangeAvailable(tip, start)) return false;
-        // Preserve the original single stream by splitting even/odd indices.
-        // Existing fixed-pool wallets retain all previously known keys.
-        if (!TopUpPQPool((nPQNextIndex + 1) / 2, nPQNextIndex / 2, target, true)) return false;
-        fPQPoolVerified = true;
-    }
-    if (!fPQPoolVerified) {
-        for (const auto& entry : mapPQChildren) {
-            uint256 tag;
-            if (!PQChildTag(entry.first, entry.second.first, tag, Params().GetConsensus().MLDSA65Mainnet) || tag != entry.second.second) return false;
-        }
-        fPQPoolVerified = true;
-    }
-    if (!fPQHistoryChecked) {
-        for (const auto& entry : mapWallet) TrackPQOutputs(*entry.second.tx);
-        if (fPQStateError) return false;
-        fPQHistoryChecked = true;
-    }
-    const bool grow = GetPQPoolSize(false) < target || GetPQPoolSize(true) < target;
-    if (grow && !TopUpPQPool(nPQNext[0], nPQNext[1], target, true)) return false;
-    if (!fPQRescanRequired && !fullHistory) return true;
-
+    // Do not hold cs_main or cs_wallet for the duration of a disk scan.
+    // The usual wallet scanner acquires them for individual blocks.
     WalletRescanReserver reserver(this);
-    if (!reserver.reserve() || !PQRecoveryRangeAvailable(tip, start)) return false;
-    LogPrintf("ML-DSA-65 recovery scan: blocks %d through %d (full history: %d)\n",
-              start->nHeight, tip->nHeight, fullHistory);
-    // A newly expanded lookahead may contain an output from an earlier
-    // block than the output that triggered expansion. Repeat until stable.
-    for (;;) {
-        const uint32_t before[2] = {nPQDerived[0], nPQDerived[1]};
-        if (ScanForWalletTransactions(start, tip, reserver, true) ||
-            IsAbortingRescan() || fPQStateError) return false;
-        for (const auto& entry : mempool.infoAll()) TransactionAddedToMempool(entry.tx);
-        if (fPQStateError || !TopUpPQPool(nPQNext[0], nPQNext[1], target, true)) return false;
-        if (before[0] == nPQDerived[0] && before[1] == nPQDerived[1]) break;
+    if (!reserver.reserve()) return false;
+    struct RecoveryGuard {
+        CCriticalSection& mutex;
+        bool& active;
+        bool armed{false};
+        RecoveryGuard(CCriticalSection& m, bool& flag) : mutex(m), active(flag) {}
+        ~RecoveryGuard() {
+            if (armed) {
+                LOCK(mutex);
+                active = false;
+            }
+        }
+    } guard(cs_wallet, fPQRecovering);
+    const uint32_t target = PQPoolTarget(requested);
+    {
+        LOCK2(cs_main, cs_wallet);
+        if (!PQWalletActive() || IsLocked() || !IsCrypted() ||
+            fPQStateError || fPQRecovering || requested > PQ_MAX_LOOKAHEAD) return false;
+        CBlockIndex* const tip = chainActive.Tip();
+        CBlockIndex* const start = PQRecoveryStart(tip, Params().GetConsensus().MLDSA65Height, fullHistory);
+        if (!PQRecoveryRangeAvailable(tip, start)) return false;
+        fPQRecovering = true;
+        guard.armed = true;
+        // Persist pending before releasing locks; an interrupted scan cannot
+        // silently turn into a ready pool on restart.
+        if (!PreparePQPoolInternal(requested, true)) return false;
     }
-    MarkDirty();
-    return TopUpPQPool(nPQNext[0], nPQNext[1], target, false);
+
+    // Repeat if discovery expands the lookahead or the tip changes. A
+    // reorg invalidating a scan endpoint requires retry rather than success.
+    for (;;) {
+        CBlockIndex* start;
+        CBlockIndex* tip;
+        uint32_t before[2];
+        {
+            LOCK2(cs_main, cs_wallet);
+            if (!PQWalletActive() || IsLocked() || fPQStateError) return false;
+            tip = chainActive.Tip();
+            start = PQRecoveryStart(tip, Params().GetConsensus().MLDSA65Height, fullHistory);
+            if (!PQRecoveryRangeAvailable(tip, start)) return false;
+            before[0] = nPQDerived[0]; before[1] = nPQDerived[1];
+            LogPrintf("ML-DSA-65 recovery scan: blocks %d through %d (full history: %d)\n",
+                      start->nHeight, tip->nHeight, fullHistory);
+        }
+        if (ScanForWalletTransactions(start, tip, reserver, true) || IsAbortingRescan()) return false;
+        {
+            LOCK2(cs_main, cs_wallet);
+            if (!PQWalletActive() || IsLocked() || fPQStateError ||
+                !chainActive.Contains(start) || !chainActive.Contains(tip)) return false;
+            for (const auto& entry : mempool.infoAll()) TransactionAddedToMempool(entry.tx);
+            if (fPQStateError || !TopUpPQPool(nPQNext[0], nPQNext[1], target, true)) return false;
+            if (before[0] != nPQDerived[0] || before[1] != nPQDerived[1] ||
+                tip != chainActive.Tip()) continue;
+            MarkDirty();
+            return TopUpPQPool(nPQNext[0], nPQNext[1], target, false);
+        }
+    }
 }
 
 bool CWallet::GeneratePQKey(uint256& id, bool internal)
@@ -3232,9 +3279,9 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
     {
         std::set<CInputCoin> setCoins;
         LOCK2(cs_main, cs_wallet);
-        // Failure to recover an existing PQ pool must not prevent use of
+        // A PQ pool requiring explicit recovery must not prevent use of
         // independent legacy coins. A legacy-only wallet never initializes PQ.
-        const bool pqReady = !IsLocked() && RecoverPQIfInitialized();
+        const bool pqReady = !IsLocked() && PreparePQIfInitialized();
         {
             std::vector<COutput> vAvailableCoins;
             const auto& params = Params().GetConsensus();

@@ -152,16 +152,21 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
     }
     if (ui->useMLDSA65->isChecked() && model->supportsPQResearch())
         address_type = OUTPUT_TYPE_MLDSA65;
+    if (address_type == OUTPUT_TYPE_MLDSA65 &&
+        QMessageBox::question(this, tr("ML-DSA-65"),
+            tr("If this wallet was restored from an older backup, run recoverpqkeys 1000 in the RPC console before requesting a new PQ address. Continue only if this is your current wallet or recovery is complete."),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::No) != QMessageBox::Yes)
+        return;
     address = model->getAddressTableModel()->addRow(AddressTableModel::Receive, label, "", address_type);
     if (address.isEmpty()) {
         if (address_type == OUTPUT_TYPE_MLDSA65)
             QMessageBox::warning(this, tr("ML-DSA-65"),
-                tr("Confirmed ML-DSA-65 activation and an encrypted, unlocked wallet are required."));
+                tr("Confirmed ML-DSA-65 activation and an encrypted, unlocked wallet are required. If recovery is pending, run recoverpqkeys 1000 in the RPC console."));
         return;
     }
     if (address_type == OUTPUT_TYPE_MLDSA65)
         QMessageBox::information(this, tr("ML-DSA-65"),
-            tr("Keep recent encrypted wallet.dat backups. The PQ keypool refills automatically and recovery follows its lookahead, like the HD wallet. Large unused gaps may require a larger keypool. Old random keys require their original backup. Do not send funds before confirmed activation."));
+            tr("Keep recent encrypted wallet.dat backups. The PQ keypool refills without scanning. Restore old backups explicitly with recoverpqkeys in the RPC console. Large unused gaps may require a larger keypool. Old random keys require their original backup. Do not send funds before confirmed activation."));
     SendCoinsRecipient info(address, label,
         ui->reqAmount->value(), ui->reqMessage->text());
     ReceiveRequestDialog *dialog = new ReceiveRequestDialog(this);

@@ -845,3 +845,22 @@ requires only activation-era blocks. A pruned node that has retained those
 blocks can initialize PQ; once required activation-era blocks are pruned,
 a wallet requiring historical recovery needs the missing history restored.
 This changes wallet scan scope only, not consensus or the signature domain.
+
+## Final explicit recovery only (supersedes automatic scan behavior above)
+
+First PQ use initializes the deterministic pool without scanning blocks.
+Ordinary unlock authenticates metadata and refills locally; routine issuance,
+change and signing never rescan. Existing pending recovery is not cleared by
+unlock or refill. A detected payment beyond the stored issuance cursor marks
+recovery pending. After restoring ANY older encrypted backup, run
+recoverpqkeys count before requesting addresses or spending PQ funds; an
+undetectably old backup can otherwise hide funds or reissue addresses. The
+normal scan range is activation through tip; optional full_history=true
+includes genesis. The command always scans, even with an initialized pool.
+Explicit recovery reserves the wallet rescan, persists pending state before
+scanning, releases outer chain/wallet locks during the disk scan, and checks
+for interruption, reorg, lock timeout and pool expansion before clearing the
+pending state. Ordinary wallet operations remain available during recovery;
+PQ issuance/signing wait for successful recovery. Keep current encrypted
+backups; lookahead limits still apply. No new key derivation or consensus
+rules.
