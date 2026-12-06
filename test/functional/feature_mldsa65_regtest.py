@@ -756,7 +756,10 @@ class MLDSA65Regtest(BitcoinTestFramework):
         activated.walletpassphrase(passphrase, 600)
         # Prepare independent ordinary funds to prove that a latched PQ
         # database failure cannot prevent an ordinary wallet spend.
-        legacy_source = activated.listunspent(1)[0]
+        legacy_source = max((coin for coin in activated.listunspent(1)
+                             if coin["address"].startswith("rgrlc1p")),
+                            key=lambda coin: coin["amount"])
+        assert legacy_source["amount"] > Decimal("0.3")
         legacy_funding = activated.createrawtransaction(
             [{"txid": legacy_source["txid"], "vout": legacy_source["vout"]}],
             {legacy_address: legacy_source["amount"] - Decimal("0.01")})
@@ -786,6 +789,9 @@ class MLDSA65Regtest(BitcoinTestFramework):
                 ordinary_txid = activated.sendtoaddress(activated.getnewaddress("", "legacy"), Decimal("0.1"))
                 ordinary = activated.decoderawtransaction(activated.gettransaction(ordinary_txid)["hex"])
                 assert all(not output["scriptPubKey"]["hex"].startswith("5120") for output in ordinary["vout"])
+                for txin in ordinary["vin"]:
+                    previous = activated.decoderawtransaction(activated.gettransaction(txin["txid"])["hex"])
+                    assert not previous["vout"][txin["vout"]]["scriptPubKey"]["hex"].startswith("5120")
                 mined = activated.generatetoaddress(1, legacy_address, 1000000)
                 assert ordinary_txid in activated.getblock(mined[0])["tx"]
                 balance = activated.getbalance()
@@ -817,7 +823,17 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert fresh != next_address
         assert_equal(activated.getwalletinfo()["pq_next_external"], expected + 1)
         activated.settxfee(Decimal("0.001"))
-        txid = activated.sendtoaddress(fresh, Decimal("0.1"))
+        # Exercise PQ signing after crash recovery even though ordinary
+        # coins are also available for automatic selection.
+        pq_source = max((coin for coin in activated.listunspent(1)
+                         if coin["address"].startswith("rgrlc1p")),
+                        key=lambda coin: coin["amount"])
+        raw = activated.createrawtransaction(
+            [{"txid": pq_source["txid"], "vout": pq_source["vout"]}],
+            {fresh: pq_source["amount"] - Decimal("0.01")})
+        signed = activated.signpqrawtransaction(raw)
+        assert_equal(signed["complete"], True)
+        txid = activated.sendrawtransaction(signed["hex"], True)
         mined = activated.generatetoaddress(1, legacy_address, 1000000)
         assert txid in activated.getblock(mined[0])["tx"]
         self.log.info("PQ-08 real BDB abort/crash recovery and post-recovery spend passed")
