@@ -152,7 +152,7 @@ static UniValue getpqaddressinfo(const JSONRPCRequest& request)
     CWallet* const wallet = GetWalletForJSONRPCRequest(request);
     if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
     if (request.fHelp || request.params.size() != 1)
-        throw std::runtime_error("getpqaddressinfo address\nExperimental regtest-only address and ownership information; not a balance query.");
+        throw std::runtime_error("getpqaddressinfo address\nML-DSA-65 address and ownership information; not a balance query. Check pq_payment_allowed before requesting payments.");
     LOCK2(cs_main, wallet->cs_wallet);
     if (Params().GetConsensus().MLDSA65Height < 0)
         throw JSONRPCError(RPC_WALLET_ERROR, Params().GetConsensus().MLDSA65Mainnet ? "ML-DSA-65 is disabled on mainnet" : "ML-DSA-65 address research requires opt-in regtest");
@@ -160,14 +160,14 @@ static UniValue getpqaddressinfo(const JSONRPCRequest& request)
     std::vector<uint8_t> commitment;
     if (!pq_address::DecodeWitness(Params().Bech32HRP(), request.params[0].get_str(), version, commitment) ||
         version != 1 || commitment.size() != 32)
-        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid experimental ML-DSA-65 address");
+        throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Invalid ML-DSA-65 address");
     uint256 id;
     std::copy(commitment.begin(), commitment.end(), id.begin());
     const CScript script = CScript() << OP_1 << std::vector<unsigned char>(commitment.begin(), commitment.end());
     UniValue out(UniValue::VOBJ);
     out.pushKV("scriptPubKey", HexStr(script.begin(), script.end()));
     out.pushKV("known", wallet->HavePQKey(id));
-    out.pushKV("experimental", true);
+    out.pushKV("experimental", !Params().GetConsensus().MLDSA65Mainnet);
     const bool active = IsMLDSA65PaymentActive(chainActive.Tip(), Params().GetConsensus());
     out.pushKV("pq_payment_allowed", active);
     if (!active)
@@ -180,7 +180,7 @@ static UniValue recoverpqkeys(const JSONRPCRequest& request)
     CWallet* const wallet = GetWalletForJSONRPCRequest(request);
     if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
     if (request.fHelp || request.params.size() != 1)
-        throw std::runtime_error("recoverpqkeys count\nExperimental regtest only. Optional advanced operation: extend lookahead to count per branch (maximum 100000) and rescan if expanded. Ordinary recovery is automatic on unlock. Old random keys require their original backup.");
+        throw std::runtime_error("recoverpqkeys count\nRequires confirmed activation and an encrypted, unlocked wallet. Optional advanced operation: extend lookahead to count per branch (maximum 100000) and rescan if expanded. Ordinary recovery is automatic on unlock. Old random keys require their original backup.");
     LOCK2(cs_main, wallet->cs_wallet);
     EnsurePQWalletActive(wallet, true);
     const int64_t count = request.params[0].get_int64();
@@ -201,7 +201,7 @@ static UniValue signpqrawtransaction(const JSONRPCRequest& request)
     CWallet* const wallet = GetWalletForJSONRPCRequest(request);
     if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
     if (request.fHelp || request.params.size() != 1)
-        throw std::runtime_error("signpqrawtransaction hexstring\nExperimental regtest only. All inputs must be confirmed native ML-DSA-65 UTXOs owned by this encrypted wallet. Does not broadcast or select coins.");
+        throw std::runtime_error("signpqrawtransaction hexstring\nRequires confirmed activation and an encrypted, unlocked wallet. All inputs (maximum 16) must be confirmed native ML-DSA-65 UTXOs owned by this wallet. Does not broadcast or select coins.");
     LOCK2(cs_main, wallet->cs_wallet);
     EnsurePQWalletActive(wallet, true);
     if (!wallet->RecoverPQAutomatically())
@@ -253,14 +253,14 @@ UniValue getnewaddress(const JSONRPCRequest& request)
 
     if (request.fHelp || request.params.size() > 2)
         throw std::runtime_error(
-            "getnewaddress ( \"account\" )\n"
+            "getnewaddress ( \"account\" \"address_type\" )\n"
             "\nReturns a new Garlicoin address for receiving payments.\n"
             "If 'account' is specified (DEPRECATED), it is added to the address book \n"
             "so payments received with the address will be credited to 'account'.\n"
             "\nArguments:\n"
             "1. \"account\"        (string, optional) DEPRECATED. The account name for the address to be linked to. If not provided, the default account \"\" is used. It can also be set to the empty string \"\" to represent the default account. The account does not need to exist, it will be created if there is no account by the given name.\n"
             "2. \"address_type\"   (string, optional) The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\". Default is set by -addresstype.\n"
-            "   Experimental mldsa65 is available only in encrypted unlocked active opt-in regtest wallets; keep encrypted wallet backups; deterministic recovery runs automatically on unlock.\n"
+            "   The explicit address_type mldsa65 requires confirmed activation and an encrypted, unlocked wallet. Keep encrypted wallet backups; deterministic recovery runs automatically on unlock.\n"
             "\nResult:\n"
             "\"address\"    (string) The new garlicoin address\n"
             "\nExamples:\n"
@@ -362,11 +362,12 @@ UniValue getrawchangeaddress(const JSONRPCRequest& request)
 
     if (request.fHelp || request.params.size() > 1)
         throw std::runtime_error(
-            "getrawchangeaddress\n"
+            "getrawchangeaddress ( \"address_type\" )\n"
             "\nReturns a new Garlicoin address, for receiving change.\n"
             "This is for use with raw transactions, NOT normal use.\n"
             "\nArguments:\n"
             "1. \"address_type\"           (string, optional) The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\". Default is set by -changetype.\n"
+            "   The explicit address_type mldsa65 requires confirmed activation and an encrypted, unlocked wallet.\n"
             "\nResult:\n"
             "\"address\"    (string) The address\n"
             "\nExamples:\n"
@@ -3214,6 +3215,7 @@ UniValue fundrawtransaction(const JSONRPCRequest& request)
                             "     \"changeAddress\"          (string, optional, default pool address) The garlicoin address to receive the change\n"
                             "     \"changePosition\"         (numeric, optional, default random) The index of the change output\n"
                             "     \"change_type\"            (string, optional) The output type to use. Only valid if changeAddress is not specified. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\". Default is set by -changetype.\n"
+            "   The explicit address_type mldsa65 requires confirmed activation and an encrypted, unlocked wallet.\n"
                             "     \"includeWatching\"        (boolean, optional, default false) Also select inputs which are watch only\n"
                             "     \"lockUnspents\"           (boolean, optional, default false) Lock selected unspent outputs\n"
                             "     \"feeRate\"                (numeric, optional, default not set: makes wallet determine the fee) Set a specific fee rate in " + CURRENCY_UNIT + "/kB\n"

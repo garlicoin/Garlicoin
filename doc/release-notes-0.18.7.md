@@ -1,63 +1,51 @@
-Garlicoin Core 0.18.7-rc2 release notes
-=====================================
+Garlicoin Core 0.18.7 release notes
+==================================
 
-**Experimental release candidate — not a stable release.**
+ML-DSA-65 post-quantum signatures
+--------------------------------
 
-This candidate includes the research implementation of ML-DSA-65
-post-quantum signatures, developed on research/ml-dsa-65. Its purpose
-is practical compatibility testing of the existing Garlicoin mainnet.
+This release introduces a fixed-height soft fork for native witness v1/32
+ML-DSA-65 signatures on Garlicoin mainnet at block 6,860,000 (approximately
+1 January 2027; the actual date depends on block production).
+Miners and validating node operators should upgrade before that height.
+Existing legacy and SegWit addresses and ordinary RPC calls remain supported.
+Older nodes can follow valid blocks but cannot independently enforce the new
+signature rules. Upgrade for full validation.
 
-Mainnet activation is explicitly disabled (MLDSA65Height = -1).
-No activation height has been selected. Existing mainnet consensus rules
-remain in force. New post-quantum addresses and spending are not enabled
-on mainnet. Do not send funds to experimental witness outputs.
+Do not request or send payments to post-quantum addresses before the
+activation block is confirmed and witness rules are active. Wallet creation,
+sending and spending are gated on confirmed activation. The default address
+type is unchanged. ML-DSA-65 addresses use Bech32m (grlc1p...); creating them
+requires an encrypted, unlocked wallet. Testnet remains disabled.
+Regtest retains its isolated opt-in height.
 
-Changes since RC1
------------------
+Wallet and RPC
+--------------
 
-- Recognizes native witness v1/32 ML-DSA-65 outputs as standard only
-  when the next block enforces the new signature rules. Other unknown
+- Optional mldsa65 address type for getnewaddress and getrawchangeaddress.
+- New RPCs: getpqaddressinfo, recoverpqkeys and signpqrawtransaction.
+- Deterministic PQ receive/change keypools, automatic recovery on unlock and
+  automatic PQ change for applicable transactions.
+- Activation-aware relay, dust and signature validation. Other unknown
   witness versions and lengths remain nonstandard.
-- Uses a shared conservative PQ dust calculation in relay and wallet
-  policy, including the relay dust floor for automatic PQ change.
-- Adds strict-standardness two-node regtest coverage for funding,
-  P2P relay, dust rejection, activation-boundary reorgs, signed spending
-  and automatic PQ change. Research CI passed all five jobs for the
-  policy follow-up (run 47532444913).
-- Includes the release publisher fix from master (#88).
-- No changes to the ML-DSA-65 consensus rules or activation height.
+- Back up wallet.dat before upgrading and keep recent encrypted backups.
+  Wallets containing PQ records cannot be opened by 0.18.6. Recovery from
+  old backups depends on the HD seed, lookahead and available chain history.
 
-Changes inherited from RC1
---------------------------
+Dependencies and packages
+-------------------------
 
-- Adds ML-DSA-65 research support using the pinned OpenSSL 3.5.9 dependency,
-  Bech32m witness address handling and opt-in regtest validation.
-- Adds separate mainnet and regtest signature and wallet derivation domains.
-- Adds automated NIST vector, negative, resource-limit, wallet recovery,
-  legacy compatibility and wallet migration tests.
-- Leaves existing mainnet address generation and normal spending unchanged
-  by design; real mainnet compatibility testing is the purpose of this RC.
+- OpenSSL 3.5.10 LTS security update.
+- Linux x86_64 and ARM64, Windows x86_64, macOS Intel and Apple Silicon.
+- Verify SHA256SUMS. macOS packages remain unsigned and unnotarized.
 
-Testing precautions
--------------------
+Validation
+----------
 
-- Back up wallet.dat with the current stable 0.18.6 client before testing.
-- Use a separate data directory and a disposable copy of any wallet.
-  Do not point the candidate at a running production node's data directory.
-- Test synchronization, restart, GUI, legacy addresses and ordinary wallet
-  operations; do not use real funds to test experimental PQ functionality.
-- Experimental PQ wallet records on regtest are not compatible with 0.18.6.
-- This candidate is not a recommendation for miners, exchanges or production
-  wallets to upgrade. Stable 0.18.6 remains the recommended production release.
-- Green research CI is not independent cryptographic or consensus certification.
-  Activated-mainnet testing, independent review, historical witness-output
-  review and miner readiness remain outstanding.
-
-Packages
---------
-
-Linux x86_64 and ARM64, Windows x86_64, macOS Intel and Apple Silicon.
-Verify SHA256SUMS. macOS packages remain unsigned and unnotarized.
-Publication is conditional on the existing exact-tag release validation.
+The RC series included NIST vectors, mutation and resource-limit tests,
+isolated regtest activation, strict relay/dust policy, mixed-version P2P
+and 0.18.6 wallet migration tests. Final builds require their own successful
+release validation and PQ regression runs. These tests are not independent
+cryptographic or consensus certification.
 
 Source: https://github.com/garlicoin/Garlicoin

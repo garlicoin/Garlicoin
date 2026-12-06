@@ -30,7 +30,7 @@ Current maintenance baseline
 The maintained 0.18.x source line currently includes:
 
 - Qt **5.15.19**;
-- OpenSSL **3.5.9**;
+- OpenSSL **3.5.10**;
 - Berkeley DB **4.8.30** wallet compatibility;
 - Linux x86_64 build and release validation;
 - native Linux ARM64 full wallet/GUI/daemon release packaging and validation;

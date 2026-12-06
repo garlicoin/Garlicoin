@@ -155,13 +155,13 @@ void ReceiveCoinsDialog::on_receiveButton_clicked()
     address = model->getAddressTableModel()->addRow(AddressTableModel::Receive, label, "", address_type);
     if (address.isEmpty()) {
         if (address_type == OUTPUT_TYPE_MLDSA65)
-            QMessageBox::warning(this, tr("Experimental ML-DSA-65"),
-                tr("An active opt-in regtest chain and an encrypted, unlocked wallet are required."));
+            QMessageBox::warning(this, tr("ML-DSA-65"),
+                tr("Confirmed ML-DSA-65 activation and an encrypted, unlocked wallet are required."));
         return;
     }
     if (address_type == OUTPUT_TYPE_MLDSA65)
-        QMessageBox::information(this, tr("Experimental ML-DSA-65"),
-            tr("Keep recent encrypted wallet.dat backups. The PQ keypool refills automatically and recovery follows its lookahead, like the HD wallet. Large unused gaps may require a larger keypool. Old random keys require their original backup. Use only disposable regtest funds."));
+        QMessageBox::information(this, tr("ML-DSA-65"),
+            tr("Keep recent encrypted wallet.dat backups. The PQ keypool refills automatically and recovery follows its lookahead, like the HD wallet. Large unused gaps may require a larger keypool. Old random keys require their original backup. Do not send funds before confirmed activation."));
     SendCoinsRecipient info(address, label,
         ui->reqAmount->value(), ui->reqMessage->text());
     ReceiveRequestDialog *dialog = new ReceiveRequestDialog(this);
@@ -179,7 +179,7 @@ void ReceiveCoinsDialog::on_recentRequestsView_doubleClicked(const QModelIndex &
 {
     const RecentRequestsTableModel *submodel = model->getRecentRequestsTableModel();
     if (!model->isPQPaymentAllowed(submodel->entry(index.row()).recipient.address)) {
-        QMessageBox::warning(this, tr("Experimental ML-DSA-65"),
+        QMessageBox::warning(this, tr("ML-DSA-65"),
             tr("ML-DSA-65 payment requires confirmed activation. Do not request payments to this address yet."));
         return;
     }

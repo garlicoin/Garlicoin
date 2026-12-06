@@ -2,7 +2,7 @@ name: Post-Quantum Research CI
 
 on:
   push:
-    branches: [research/ml-dsa-65, research/mldsa65-mainnet-policy]
+    branches: [research/ml-dsa-65, research/mldsa65-mainnet-policy, prepare/v0.18.7]
   pull_request:
     branches: [research/ml-dsa-65, research/mldsa65-mainnet-policy, release/v0.18.7-rc1]
   workflow_dispatch:
@@ -120,7 +120,7 @@ jobs:
           set -euo pipefail
           prefix="$PWD/depends/$HOST"
           test -f "$prefix/lib/libcrypto.a"
-          grep -q 'OpenSSL 3.5.9' "$prefix/include/openssl/opensslv.h"
+          grep -q 'OpenSSL 3.5.10' "$prefix/include/openssl/opensslv.h"
           mkdir -p pq-bin
           args=(-std=c++11 -O2 -Wall -Wextra -Werror -I src -I "$prefix/include" src/crypto/mldsa.cpp src/crypto/pq_address.cpp src/bech32.cpp src/test/mldsa_tests.cpp src/test/pq_address_tests.cpp "$prefix/lib/libcrypto.a")
           case "${{ matrix.label }}" in

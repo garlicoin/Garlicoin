@@ -216,10 +216,10 @@
           <item>
            <widget class="QCheckBox" name="useMLDSA65">
             <property name="toolTip">
-             <string>Experimental post-quantum address. Only for active opt-in regtest and encrypted wallets. Back up wallet.dat after generating a key.</string>
+             <string>Post-quantum address. Requires confirmed activation and an encrypted, unlocked wallet. Keep recent encrypted wallet.dat backups.</string>
             </property>
             <property name="text">
-             <string>ML-DSA-65 (regtest only)</string>
+             <string>ML-DSA-65</string>
             </property>
            </widget>
           </item>

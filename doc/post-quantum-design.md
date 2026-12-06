@@ -799,3 +799,15 @@ funding, relay, boundary rewind, dust, signed spend and automatic change.
 No activation height or consensus semantics are changed. This does not
 establish full production readiness; final activation and resource review
 remain required.
+
+## 0.18.7 release preparation (2026-12-06)
+
+The preparation branch sets the agreed mainnet height to 6860000. Earlier
+sections describe research/RC history, not the current height. Mainnet uses
+its existing distinct signature and wallet derivation domains; regtest
+remains opt-in and testnet disabled. Wallet payments require confirmed
+activation and witness enforcement. The pinned dependency is now OpenSSL
+3.5.10. The existing conservative 1000-sigop charge per PQ input is retained
+pending measured resource review; no new consensus limits are introduced.
+Publication remains gated on final validation, miner readiness and the
+outstanding security review and UTXO checks. No independent audit is claimed.
