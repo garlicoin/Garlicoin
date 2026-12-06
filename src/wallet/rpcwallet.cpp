@@ -179,20 +179,25 @@ static UniValue recoverpqkeys(const JSONRPCRequest& request)
 {
     CWallet* const wallet = GetWalletForJSONRPCRequest(request);
     if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
-    if (request.fHelp || request.params.size() != 1)
-        throw std::runtime_error("recoverpqkeys count\nRequires confirmed activation and an encrypted, unlocked wallet. Optional advanced operation: extend lookahead to count per branch (maximum 100000) and rescan if expanded. Existing PQ wallets recover automatically on unlock. For a backup without PQ records, explicitly call recoverpqkeys or request a PQ address. Old random keys require their original backup.");
-    LOCK2(cs_main, wallet->cs_wallet);
-    EnsurePQWalletActive(wallet, true);
+    if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
+        throw std::runtime_error("recoverpqkeys count ( full_history )\nRequires confirmed activation and an encrypted, unlocked wallet. Explicitly restore PQ keys and scan history (lookahead count per branch, maximum 100000). Always scans from PQ activation by default, even with an initialized pool. Set full_history=true to explicitly scan from genesis for unusual manually constructed pre-activation payments (not protected by PQ rules before activation). This requires all blocks and forces a rescan even if the pool is already initialized. Normal wallet unlock and issuance never scan blocks. After restoring ANY older encrypted wallet backup, run recoverpqkeys before issuing or spending PQ funds; the wallet cannot always detect an old backup. Keep recent backups. Old random keys require their original backup.");
     const int64_t count = request.params[0].get_int64();
-    const uint32_t before = wallet->GetPQNextIndex();
+    uint32_t before;
+    {
+        LOCK2(cs_main, wallet->cs_wallet);
+        EnsurePQWalletActive(wallet, true);
+        before = wallet->GetPQNextIndex();
+    }
     if (count < 1 || count > CWallet::PQ_MAX_LOOKAHEAD)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid PQ lookahead size");
-    if (!wallet->RecoverPQAutomatically(static_cast<uint32_t>(count)))
-        throw JSONRPCError(RPC_WALLET_ERROR, "PQ recovery failed; complete block history and a working crypto backend are required");
+    const bool fullHistory = !request.params[1].isNull() && request.params[1].get_bool();
+    if (!wallet->RecoverPQKeys(static_cast<uint32_t>(count), fullHistory))
+        throw JSONRPCError(RPC_WALLET_ERROR, "PQ recovery failed; required block history and a working crypto backend are required");
+    LOCK(wallet->cs_wallet);
     UniValue out(UniValue::VOBJ);
     out.pushKV("next_index", static_cast<int64_t>(wallet->GetPQNextIndex()));
     out.pushKV("restored", static_cast<int64_t>(wallet->GetPQNextIndex() - before));
-    out.pushKV("rescan_required", false);
+    out.pushKV("rescan_required", wallet->PQNeedsRecovery());
     return out;
 }
 
@@ -204,8 +209,8 @@ static UniValue signpqrawtransaction(const JSONRPCRequest& request)
         throw std::runtime_error("signpqrawtransaction hexstring\nRequires confirmed activation and an encrypted, unlocked wallet. All inputs (maximum 16) must be confirmed native ML-DSA-65 UTXOs owned by this wallet. Does not broadcast or select coins.");
     LOCK2(cs_main, wallet->cs_wallet);
     EnsurePQWalletActive(wallet, true);
-    if (!wallet->RecoverPQAutomatically())
-        throw JSONRPCError(RPC_WALLET_ERROR, "Automatic PQ keypool recovery failed");
+    if (!wallet->HasPQKeys() || !wallet->PreparePQPool())
+        throw JSONRPCError(RPC_WALLET_ERROR, "PQ keypool unavailable; restore with recoverpqkeys if required");
     CMutableTransaction tx;
     if (!DecodeHexTx(tx, request.params[0].get_str(), true, true))
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Invalid raw transaction");
@@ -260,7 +265,7 @@ UniValue getnewaddress(const JSONRPCRequest& request)
             "\nArguments:\n"
             "1. \"account\"        (string, optional) DEPRECATED. The account name for the address to be linked to. If not provided, the default account \"\" is used. It can also be set to the empty string \"\" to represent the default account. The account does not need to exist, it will be created if there is no account by the given name.\n"
             "2. \"address_type\"   (string, optional) The address type to use. Options are \"legacy\", \"p2sh-segwit\", and \"bech32\". Default is set by -addresstype.\n"
-            "   The explicit address_type mldsa65 requires confirmed activation and an encrypted, unlocked wallet. Keep encrypted wallet backups; existing PQ wallets recover automatically on unlock. First PQ use initializes the pool.\n"
+            "   The explicit address_type mldsa65 requires confirmed activation and an encrypted, unlocked wallet. First PQ use initializes the pool without scanning. After restoring an older encrypted wallet backup, run recoverpqkeys before requesting new PQ addresses or spending PQ funds. Keep recent encrypted backups.\n"
             "\nResult:\n"
             "\"address\"    (string) The new garlicoin address\n"
             "\nExamples:\n"
@@ -2427,7 +2432,7 @@ UniValue keypoolrefill(const JSONRPCRequest& request)
 
     EnsureWalletIsUnlocked(pwallet);
     // Refill the ordinary keypool even if an existing PQ pool needs recovery.
-    if (pwallet->IsCrypted()) pwallet->RecoverPQIfInitialized(kpSize);
+    if (pwallet->IsCrypted()) pwallet->PreparePQIfInitialized(kpSize);
     pwallet->TopUpKeyPool(kpSize);
 
     if (pwallet->GetKeyPoolSize() < kpSize) {
@@ -2513,7 +2518,7 @@ UniValue walletpassphrase(const JSONRPCRequest& request)
 
     // An ordinary unlock must not create PQ records or depend on PQ recovery.
     // PQ address generation and spending still require successful recovery.
-    pwallet->RecoverPQIfInitialized();
+    if (!pwallet->PreparePQIfInitialized()) LogPrintf("ML-DSA-65 wallet needs attention; use recoverpqkeys if restoring a backup\n");
     pwallet->TopUpKeyPool();
 
     pwallet->nRelockTime = GetTime() + nSleepTime;
@@ -2938,6 +2943,7 @@ UniValue getwalletinfo(const JSONRPCRequest& request)
     obj.push_back(Pair("immature_balance",    ValueFromAmount(pwallet->GetImmatureBalance())));
     obj.push_back(Pair("txcount",       (int)pwallet->mapWallet.size()));
     if (Params().GetConsensus().MLDSA65Height >= 0) {
+        obj.push_back(Pair("pq_recovery_required", pwallet->PQNeedsRecovery()));
         obj.push_back(Pair("pq_next_index", static_cast<int64_t>(pwallet->GetPQNextIndex())));
         obj.push_back(Pair("pq_next_external", static_cast<int64_t>(pwallet->GetPQBranchIndex(false))));
         obj.push_back(Pair("pq_next_internal", static_cast<int64_t>(pwallet->GetPQBranchIndex(true))));
@@ -3705,7 +3711,7 @@ static const CRPCCommand commands[] =
     { "wallet",             "getbalance",               &getbalance,               {"account","minconf","include_watchonly"} },
     { "wallet",             "getnewaddress",            &getnewaddress,            {"account","address_type"} },
     { "wallet",             "getpqaddressinfo",         &getpqaddressinfo,         {"address"} },
-    { "wallet",             "recoverpqkeys",            &recoverpqkeys,            {"count"} },
+    { "wallet",             "recoverpqkeys",            &recoverpqkeys,            {"count", "full_history"} },
     { "wallet",             "signpqrawtransaction",     &signpqrawtransaction,     {"hexstring"} },
     { "wallet",             "getrawchangeaddress",      &getrawchangeaddress,      {"address_type"} },
     { "wallet",             "getreceivedbyaccount",     &getreceivedbyaccount,     {"account","minconf"} },

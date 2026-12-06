@@ -824,7 +824,43 @@ payments, including payments to an already active external PQ address,
 do not require the sender to initialize PQ. A backup with no PQ records
 requires an explicit recoverpqkeys call or first PQ address request to
 recover old PQ outputs. The derivation root is the wallet encryption
-master key, not the legacy HD seed. Initial PQ recovery still needs the
-complete block history; refuse initialization before persisting new PQ
+master key, not the legacy HD seed. Initial PQ recovery needs the
+activation-era block history; refuse initialization before persisting new PQ
 records when required pruned blocks are missing. Previously initialized
 wallets retain the existing recovery and durable-counter rules.
+
+## Final PQ recovery scan range
+
+Normal initial recovery, pool expansion and backup discovery scan from the
+configured activation block (inclusive) to the current tip, plus mempool,
+repeating if the lookahead grows. The native PQ address issuance/payment
+guards require confirmed activation. Earlier manually constructed v1/32
+outputs can exist by consensus and were not protected by ML-DSA-65 before
+activation; do not assume there are no such outputs. Ordinary recovery
+does not discover them unless already recorded by the wallet. For this
+unsupported early-payment case, recoverpqkeys count true explicitly scans
+from genesis, even if the pool has no pending recovery. It requires the
+complete chain and should be repeated if interrupted. Ordinary recovery
+requires only activation-era blocks. A pruned node that has retained those
+blocks can initialize PQ; once required activation-era blocks are pruned,
+a wallet requiring historical recovery needs the missing history restored.
+This changes wallet scan scope only, not consensus or the signature domain.
+
+## Final explicit recovery only (supersedes automatic scan behavior above)
+
+First PQ use initializes the deterministic pool without scanning blocks.
+Ordinary unlock authenticates metadata and refills locally; routine issuance,
+change and signing never rescan. Existing pending recovery is not cleared by
+unlock or refill. A detected payment beyond the stored issuance cursor marks
+recovery pending. After restoring ANY older encrypted backup, run
+recoverpqkeys count before requesting addresses or spending PQ funds; an
+undetectably old backup can otherwise hide funds or reissue addresses. The
+normal scan range is activation through tip; optional full_history=true
+includes genesis. The command always scans, even with an initialized pool.
+Explicit recovery reserves the wallet rescan, persists pending state before
+scanning, releases outer chain/wallet locks during the disk scan, and checks
+for interruption, reorg, lock timeout and pool expansion before clearing the
+pending state. Ordinary wallet operations remain available during recovery;
+PQ issuance/signing wait for successful recovery. Keep current encrypted
+backups; lookahead limits still apply. No new key derivation or consensus
+rules.

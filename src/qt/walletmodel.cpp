@@ -398,8 +398,8 @@ bool WalletModel::setWalletLocked(bool locked, const SecureString &passPhrase, Q
         // Ordinary unlock must succeed independently of PQ recovery.
         LOCK2(cs_main, wallet->cs_wallet);
         if (!wallet->Unlock(passPhrase)) return false;
-        if (!wallet->RecoverPQIfInitialized() && error) {
-            *error = tr("Post-quantum wallet recovery failed. Ordinary wallet operations remain available. Post-quantum operations require successful recovery and complete block history.");
+        if (!wallet->PreparePQIfInitialized() && error) {
+            *error = tr("Post-quantum keypool is unavailable. Ordinary wallet operations remain available. If restoring a backup, run recoverpqkeys 1000 in the RPC console before using PQ.");
         }
         return true;
     }
@@ -712,6 +712,11 @@ bool WalletModel::isPQPaymentAllowed(const QString& address) const
 bool WalletModel::supportsPQResearch() const
 {
     return Params().GetConsensus().MLDSA65Height >= 0;
+}
+
+bool WalletModel::hasPQKeys() const
+{
+    return wallet->HasPQKeys();
 }
 
 OutputType WalletModel::getDefaultAddressType() const

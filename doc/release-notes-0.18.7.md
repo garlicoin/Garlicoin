@@ -24,20 +24,27 @@ Wallet and RPC
 
 - Optional mldsa65 address type for getnewaddress and getrawchangeaddress.
 - New RPCs: getpqaddressinfo, recoverpqkeys and signpqrawtransaction.
-- PQ receive/change keypools are initialized only on explicit PQ address
-  creation or recovery. Existing PQ wallets recover automatically on unlock.
-  If recovery fails, ordinary wallet operations remain available while PQ
-  spending and address creation require successful recovery. PQ recovery
-  may require complete block history; pruned nodes may lack that history.
+- PQ address creation, unlock, signing and routine keypool refill do not
+  scan blocks. Fresh PQ initialization works on pruned nodes. Explicit
+  recoverpqkeys count scans from activation, including for a ready pool.
+  If required blocks are missing, recovery fails. While recovery is pending,
+  PQ issuance and spending are blocked; ordinary wallet operations remain
+  available. Recovery releases chain/wallet locks between individual blocks.
+  Unusual manually constructed pre-activation payments are not covered by
+  default recovery and were not protected by PQ consensus before activation;
+  recoverpqkeys count true explicitly scans from genesis with full history.
   Automatic PQ change is used for applicable transactions.
 - Activation-aware relay, dust and signature validation. Other unknown
   witness versions and lengths remain nonstandard.
 - Back up wallet.dat before upgrading and keep recent encrypted backups.
   Wallets containing PQ records cannot be opened by 0.18.6. Recovery from
   old backups depends on the encrypted wallet master key, lookahead and
-  available chain history, not the legacy HD seed alone. A backup without PQ
-  records requires explicit recovery with recoverpqkeys or first PQ address
-  creation. Keep recent encrypted wallet.dat backups.
+  available chain history, not the legacy HD seed alone. After restoring ANY
+  older encrypted wallet backup, run recoverpqkeys 1000 (increase lookahead
+  if necessary) before PQ use. The software cannot always detect a restored
+  backup; skipping recovery may hide funds and reissue earlier addresses.
+  Keep recent encrypted wallet.dat backups. PQ recovery requires the wallet
+  to remain unlocked; if interrupted, unlock and repeat the command.
 
 Dependencies and packages
 -------------------------

@@ -554,7 +554,16 @@ class MLDSA65Regtest(BitcoinTestFramework):
         activated.keypoolrefill(80)
         assert_equal(activated.getwalletinfo()["walletversion"], ordinary_version)
         assert_equal(activated.getwalletinfo()["pq_keypoolsize"], 0)
+        debug_log = os.path.join(self.options.tmpdir, "node0", "regtest", "debug.log")
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(0, os.SEEK_END)
+            log_offset = log.tell()
         address = activated.getnewaddress("", "mldsa65")
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(log_offset)
+            scan_log = log.read()
+        assert "ML-DSA-65 recovery scan:" not in scan_log
+        assert_equal(activated.getwalletinfo()["pq_recovery_required"], False)
         assert address.startswith("rgrlc1p")
         assert_equal(activated.getpqaddressinfo(address)["known"], True)
         assert_equal(activated.validateaddress(address)["isvalid"], True)
@@ -568,6 +577,17 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert_equal(activated.getwalletinfo()["pq_next_external"], 1)
         assert_equal(activated.getwalletinfo()["pq_next_internal"], 0)
         assert_equal(activated.getwalletinfo()["pq_next_index"], 1)
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(0, os.SEEK_END)
+            log_offset = log.tell()
+        activated.walletlock()
+        activated.walletpassphrase(passphrase, 600)
+        activated.keypoolrefill(80)
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(log_offset)
+            scan_log = log.read()
+        assert "ML-DSA-65 recovery scan:" not in scan_log
+        assert_equal(activated.getwalletinfo()["pq_recovery_required"], False)
         assert_raises_rpc_error(-4, "backupwallet", activated.dumpwallet,
                                 os.path.join(self.options.tmpdir, "unsupported-pq-dump.txt"))
         assert activated.validateaddress(legacy_address)["isvalid"]
@@ -707,7 +727,28 @@ class MLDSA65Regtest(BitcoinTestFramework):
         activated.walletpassphrase(passphrase, 600)
         assert_equal(activated.getwalletinfo()["pq_keypoolsize"], 0)
         assert_equal(activated.getpqaddressinfo(address)["known"], False)
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(0, os.SEEK_END)
+            log_offset = log.tell()
         activated.recoverpqkeys(80)
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(log_offset)
+            scan_log = log.read()
+        assert "ML-DSA-65 recovery scan: blocks %d through %d (full history: 0)" % (HEIGHT, activated.getblockcount()) in scan_log
+        assert_equal(activated.getwalletinfo()["pq_recovery_required"], False)
+        # Explicit historical recovery forces a genesis scan, even with
+        # a fully initialized pool. Verify the range and unchanged cursors.
+        recovered_index = activated.getwalletinfo()["pq_next_index"]
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(0, os.SEEK_END)
+            log_offset = log.tell()
+        activated.recoverpqkeys(80, True)
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(log_offset)
+            scan_log = log.read()
+        assert "ML-DSA-65 recovery scan: blocks 0 through %d (full history: 1)" % activated.getblockcount() in scan_log
+        assert_equal(activated.getwalletinfo()["pq_next_index"], recovered_index)
+        self.log.info("PQ recovery scans from activation by default, full history only on explicit request")
         # The old backup cannot infer the unused change_rpc issuance if
         # no later change was used; the funded high-water marks are sufficient.
         assert activated.getwalletinfo()["pq_next_index"] <= funded_next
@@ -732,14 +773,26 @@ class MLDSA65Regtest(BitcoinTestFramework):
         assert_equal(activated.getpqaddressinfo(future_address)["known"], True)
         assert_equal(activated.getreceivedbyaddress(future_address), source["amount"] - Decimal("0.01"))
         assert activated.getwalletinfo()["pq_next_index"] > funded_next
+        assert_equal(activated.getwalletinfo()["pq_recovery_required"], True)
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(0, os.SEEK_END)
+            log_offset = log.tell()
         activated.walletpassphrase(passphrase, 600)
+        assert_equal(activated.getwalletinfo()["pq_recovery_required"], True)
+        assert_raises_rpc_error(-4, "Failed to persist", activated.getnewaddress, "", "mldsa65")
+        with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
+            log.seek(log_offset)
+            scan_log = log.read()
+        assert "ML-DSA-65 recovery scan:" not in scan_log
+        activated.recoverpqkeys(80)
+        assert_equal(activated.getwalletinfo()["pq_recovery_required"], False)
         next_address = activated.getnewaddress("", "mldsa65")
         assert next_address not in (address, receive, change_rpc, destination, gap_target, far_target, future_address)
         activated.settxfee(Decimal("0.001"))
         recovered_spend = activated.sendtoaddress(next_address, 1)
         mined = activated.generatetoaddress(1, legacy_address, 1000000)
         assert recovered_spend in activated.getblock(mined[0])["tx"]
-        self.log.info("ML-DSA-65 explicit pre-PQ backup recovery, large gap, locked late receive, automatic pool backup restore and spend passed")
+        self.log.info("ML-DSA-65 explicit pre-PQ backup recovery, large gap, locked late receive, explicit pool backup restore and spend passed")
 
         # Once the chain is active, local mining to a native PQ address is
         # allowed. Verify the actual coinbase output, not merely the RPC.

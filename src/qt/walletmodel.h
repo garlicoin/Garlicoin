@@ -209,6 +209,7 @@ public:
 
     OutputType getDefaultAddressType() const;
     bool supportsPQResearch() const;
+    bool hasPQKeys() const;
     bool isPQPaymentAllowed(const QString& address) const;
 
     int getDefaultConfirmTarget() const;

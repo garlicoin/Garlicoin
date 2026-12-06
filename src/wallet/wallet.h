@@ -773,6 +773,7 @@ private:
     bool fPQStateError{false};
     bool DerivePQKey(uint32_t index, uint256& id, mldsa65::Key& key) const;
     bool TopUpPQPool(uint32_t external, uint32_t internal, uint32_t target, bool pending);
+    bool PreparePQPoolInternal(uint32_t requested, bool recovery);
     void TrackPQOutputs(const CTransaction& tx);
     std::unique_ptr<CWalletDBWrapper> dbw;
 
@@ -954,10 +955,13 @@ public:
     bool LoadPQPool(const std::vector<uint256>& pool);
     bool LoadPQChild(uint32_t index, const std::pair<uint256, uint256>& record);
     bool LoadPQState(const std::vector<uint32_t>& state);
-    // Ordinary wallet operations never initialize PQ implicitly. Existing PQ
-    // wallets are recovered opportunistically; a failure is local to PQ.
-    bool RecoverPQIfInitialized(uint32_t requested = 0);
-    bool RecoverPQAutomatically(uint32_t requested = 0);
+    // Prepare keys without scanning blocks. Only explicit recovery scans.
+    bool PreparePQIfInitialized(uint32_t requested = 0);
+    bool PreparePQPool(uint32_t requested = 0);
+    bool PQNeedsRecovery() const;
+    static CBlockIndex* PQRecoveryStart(CBlockIndex* tip, int activationHeight, bool fullHistory);
+    static bool PQRecoveryRangeAvailable(const CBlockIndex* tip, const CBlockIndex* start);
+    bool RecoverPQKeys(uint32_t requested, bool fullHistory = false);
     bool ValidPQIndex() const;
     uint32_t GetPQNextIndex() const;
     uint32_t GetPQBranchIndex(bool internal) const;

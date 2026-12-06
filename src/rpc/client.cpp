@@ -142,6 +142,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "echojson", 8, "arg8" },
     { "echojson", 9, "arg9" },
     { "recoverpqkeys", 0, "count"},
+    { "recoverpqkeys", 1, "full_history"},
     { "rescanblockchain", 0, "start_height"},
     { "rescanblockchain", 1, "stop_height"},
 };
