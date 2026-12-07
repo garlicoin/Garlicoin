@@ -433,7 +433,7 @@ bool CheckSequenceLocks(const CTransaction &tx, int flags, LockPoints* lp, bool 
 
 // Returns the script flags which should be checked for a given block
 // Mempool admission is based on the rules of the next candidate block,
-// not the current tip. The height is fixed on mainnet and opt-in on regtest.
+// not the current tip. Mainnet is disabled in 0.18.7; regtest is opt-in.
 static bool MLDSA65ActiveForNextBlock(const CBlockIndex* tip, const Consensus::Params& params)
 {
     return tip && params.MLDSA65Height >= 0 &&
