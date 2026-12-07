@@ -60,7 +60,9 @@ Wallet and RPC
   other scripts exhaust the standard sigop budget. Explicit selections
   are not silently replaced.
 - Activation-aware relay, dust and signature validation. Other unknown
-  witness versions and lengths remain nonstandard.
+  witness versions and lengths remain nonstandard. The additional PQ mempool
+  scan on reorganization is now limited to loss of next-block PQ activation;
+  ordinary mempool revalidation and recursive eviction are unchanged.
 - Back up wallet.dat before upgrading and keep recent encrypted backups.
   Wallets containing PQ records cannot be opened by 0.18.6. Recovery from
   old backups depends on the encrypted wallet master key, lookahead and

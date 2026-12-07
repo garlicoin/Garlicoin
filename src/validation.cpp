@@ -479,12 +479,17 @@ static bool TouchesNativeMLDSA65(const CTransaction& tx, const CCoinsView& view)
     return false;
 }
 
-static void RemovePrematureMLDSA65FromMempool()
+static void RemovePrematureMLDSA65FromMempool(bool pqWasActive)
 {
     AssertLockHeld(cs_main);
     const auto& params = Params().GetConsensus();
-    if (params.MLDSA65Height < 0 || MLDSA65ActiveForNextBlock(chainActive.Tip(), params)) return;
+    // Admission already excludes premature PQ transactions, including
+    // transactions re-added during a reorg. Only surviving entries from
+    // an active next-block policy need this additional full scan.
+    if (!pqWasActive || params.MLDSA65Height < 0 ||
+        MLDSA65ActiveForNextBlock(chainActive.Tip(), params)) return;
     LOCK(mempool.cs);
+    LogPrint(BCLog::MEMPOOL, "PQ mempool cleanup: next-block activation lost\n");
     const CCoinsViewMemPool view(pcoinsTip.get(), mempool);
     std::vector<CTransactionRef> remove;
     for (const auto& entry : mempool.mapTx) {
@@ -541,9 +546,12 @@ static bool IsCurrentForFeeEstimation()
  *
  * Passing fAddToMempool=false will skip trying to add the transactions back,
  * and instead just erase from the mempool as needed.
+ * pqWasActive is the next-block policy at the tip before any disconnection
+ * in this step, captured under cs_main by the caller.
  */
 
-void UpdateMempoolForReorg(DisconnectedBlockTransactions &disconnectpool, bool fAddToMempool)
+void UpdateMempoolForReorg(DisconnectedBlockTransactions &disconnectpool, bool fAddToMempool,
+                          bool pqWasActive)
 {
     AssertLockHeld(cs_main);
     std::vector<uint256> vHashUpdate;
@@ -579,7 +587,7 @@ void UpdateMempoolForReorg(DisconnectedBlockTransactions &disconnectpool, bool f
     // We also need to remove any now-immature transactions
     mempool.removeForReorg(pcoinsTip.get(), chainActive.Tip()->nHeight + 1, STANDARD_LOCKTIME_VERIFY_FLAGS);
     // A rewind across the PQ activation boundary invalidates relay eligibility.
-    RemovePrematureMLDSA65FromMempool();
+    RemovePrematureMLDSA65FromMempool(pqWasActive);
     // Re-limit mempool size, in case we added any transactions
     LimitMempoolSize(mempool, gArgs.GetArg("-maxmempool", DEFAULT_MAX_MEMPOOL_SIZE) * 1000000, gArgs.GetArg("-mempoolexpiry", DEFAULT_MEMPOOL_EXPIRY) * 60 * 60);
 }
@@ -2735,6 +2743,7 @@ bool CChainState::ActivateBestChainStep(CValidationState& state, const CChainPar
 {
     AssertLockHeld(cs_main);
     const CBlockIndex *pindexOldTip = chainActive.Tip();
+    const bool pqWasActive = MLDSA65ActiveForNextBlock(pindexOldTip, chainparams.GetConsensus());
     const CBlockIndex *pindexFork = chainActive.FindFork(pindexMostWork);
 
     // Disconnect active blocks which are no longer in the best chain.
@@ -2744,7 +2753,7 @@ bool CChainState::ActivateBestChainStep(CValidationState& state, const CChainPar
         if (!DisconnectTip(state, chainparams, &disconnectpool)) {
             // This is likely a fatal error, but keep the mempool consistent,
             // just in case. Only remove from the mempool in this case.
-            UpdateMempoolForReorg(disconnectpool, false);
+            UpdateMempoolForReorg(disconnectpool, false, pqWasActive);
             return false;
         }
         fBlocksDisconnected = true;
@@ -2782,7 +2791,7 @@ bool CChainState::ActivateBestChainStep(CValidationState& state, const CChainPar
                     // A system error occurred (disk space, database error, ...).
                     // Make the mempool consistent with the current tip, just in case
                     // any observers try to use it before shutdown.
-                    UpdateMempoolForReorg(disconnectpool, false);
+                    UpdateMempoolForReorg(disconnectpool, false, pqWasActive);
                     return false;
                 }
             } else {
@@ -2799,7 +2808,7 @@ bool CChainState::ActivateBestChainStep(CValidationState& state, const CChainPar
     if (fBlocksDisconnected) {
         // If any blocks were disconnected, disconnectpool may be non empty.  Add
         // any disconnected transactions back to the mempool.
-        UpdateMempoolForReorg(disconnectpool, true);
+        UpdateMempoolForReorg(disconnectpool, true, pqWasActive);
     }
     mempool.check(pcoinsTip.get());
 
@@ -2969,6 +2978,7 @@ bool CChainState::InvalidateBlock(CValidationState& state, const CChainParams& c
 
     bool pindex_was_in_chain = false;
     CBlockIndex *invalid_walk_tip = chainActive.Tip();
+    const bool pqWasActive = MLDSA65ActiveForNextBlock(invalid_walk_tip, chainparams.GetConsensus());
 
     DisconnectedBlockTransactions disconnectpool;
     while (chainActive.Contains(pindex)) {
@@ -2978,7 +2988,7 @@ bool CChainState::InvalidateBlock(CValidationState& state, const CChainParams& c
         if (!DisconnectTip(state, chainparams, &disconnectpool)) {
             // It's probably hopeless to try to make the mempool consistent
             // here if DisconnectTip failed, but we can try.
-            UpdateMempoolForReorg(disconnectpool, false);
+            UpdateMempoolForReorg(disconnectpool, false, pqWasActive);
             return false;
         }
     }
@@ -3000,7 +3010,7 @@ bool CChainState::InvalidateBlock(CValidationState& state, const CChainParams& c
 
     // DisconnectTip will add transactions to disconnectpool; try to add these
     // back to the mempool.
-    UpdateMempoolForReorg(disconnectpool, true);
+    UpdateMempoolForReorg(disconnectpool, true, pqWasActive);
 
     // The resulting new best tip may not be in setBlockIndexCandidates anymore, so
     // add it again.
