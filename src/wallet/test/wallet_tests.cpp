@@ -737,6 +737,50 @@ BOOST_FIXTURE_TEST_CASE(ListCoins, ListCoinsTestingSetup)
     BOOST_CHECK_EQUAL(list.begin()->second.size(), 2);
 }
 
+BOOST_AUTO_TEST_CASE(pq_wallet_upgrade_version)
+{
+    // Use the final 0.18.7 client version explicitly so RC/build metadata
+    // cannot mask the mismatch between software and wallet-format versions.
+    const int release = 180700;
+    const int mainnetMax = WalletUpgradeMaxVersion(release, true, true);
+    const int regtestMax = WalletUpgradeMaxVersion(release, true, false);
+    BOOST_CHECK_EQUAL(mainnetMax, 180704);
+    BOOST_CHECK_EQUAL(regtestMax, 180703);
+    BOOST_CHECK_EQUAL(WalletUpgradeMaxVersion(release, false, false), release);
+    BOOST_CHECK_EQUAL(WalletUpgradeMaxVersion(release, false, true), release);
+    BOOST_CHECK_EQUAL(WalletUpgradeMaxVersion(180800, true, true), 180800);
+    BOOST_CHECK_EQUAL(WalletUpgradeMaxVersion(180800, true, false), 180800);
+
+    CWallet mainnetWallet;
+    {
+        LOCK(mainnetWallet.cs_wallet);
+        mainnetWallet.LoadMinVersion(FEATURE_PQ_MAINNET_HD_POOL);
+    }
+    BOOST_CHECK(mainnetWallet.SetMaxVersion(mainnetMax));
+    BOOST_CHECK_EQUAL(mainnetWallet.GetVersion(), 180704);
+    // Explicit lower ceilings must still be rejected.
+    BOOST_CHECK(!mainnetWallet.SetMaxVersion(release));
+    BOOST_CHECK(!mainnetWallet.SetMaxVersion(regtestMax));
+    BOOST_CHECK(mainnetWallet.SetMaxVersion(180704));
+
+    CWallet regtestWallet;
+    {
+        LOCK(regtestWallet.cs_wallet);
+        regtestWallet.LoadMinVersion(FEATURE_PQ_HD_POOL);
+    }
+    BOOST_CHECK(regtestWallet.SetMaxVersion(regtestMax));
+    BOOST_CHECK(!regtestWallet.SetMaxVersion(180702));
+    BOOST_CHECK_EQUAL(regtestWallet.GetVersion(), 180703);
+
+    CWallet ordinaryWallet;
+    {
+        LOCK(ordinaryWallet.cs_wallet);
+        ordinaryWallet.LoadMinVersion(FEATURE_NO_DEFAULT_KEY);
+    }
+    BOOST_CHECK(ordinaryWallet.SetMaxVersion(mainnetMax));
+    BOOST_CHECK_EQUAL(ordinaryWallet.GetVersion(), static_cast<int>(FEATURE_NO_DEFAULT_KEY));
+}
+
 BOOST_AUTO_TEST_CASE(pq_recovery_scan_range)
 {
     // A chain with genuinely absent pre-activation block data in the

@@ -118,6 +118,13 @@ inline bool IsPQWalletFeatureForNetwork(int version, bool mainnet)
         (version >= FEATURE_PQ_EXPERIMENT && version <= FEATURE_PQ_HD_POOL);
 }
 
+// The software version and supported wallet-format version need not match.
+// Only the configured network's PQ formats extend the implicit upgrade cap.
+inline int WalletUpgradeMaxVersion(int clientVersion, bool pqConfigured, bool mainnet)
+{
+    return pqConfigured ? std::max(clientVersion, static_cast<int>(PQPoolWalletFeature(mainnet))) : clientVersion;
+}
+
 enum OutputType : int
 {
     OUTPUT_TYPE_NONE,

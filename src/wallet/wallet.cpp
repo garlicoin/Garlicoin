@@ -4914,7 +4914,10 @@ CWallet* CWallet::CreateWalletFromFile(const std::string walletFile)
         if (nMaxVersion == 0) // the -upgradewallet without argument case
         {
             LogPrintf("Performing wallet upgrade to %i\n", FEATURE_LATEST);
-            nMaxVersion = CLIENT_VERSION;
+            const auto& consensus = Params().GetConsensus();
+            nMaxVersion = WalletUpgradeMaxVersion(CLIENT_VERSION, consensus.MLDSA65Height >= 0,
+                                                  consensus.MLDSA65Mainnet);
+            // Do not opt an ordinary wallet into the PQ format implicitly.
             walletInstance->SetMinVersion(FEATURE_LATEST); // permanently upgrade the wallet immediately
         }
         else
