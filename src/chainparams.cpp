@@ -74,9 +74,10 @@ class CMainParams : public CChainParams {
 public:
     CMainParams() {
         strNetworkID = "main";
-        // Fixed-height ML-DSA-65 soft fork; wallet payments require confirmed activation.
+        // Stage deployment without activating ML-DSA-65 on mainnet.
+        // Retain the distinct mainnet domain for a future activation release.
         consensus.MLDSA65Mainnet = true;
-        consensus.MLDSA65Height = 6860000;
+        consensus.MLDSA65Height = -1;
         consensus.nSubsidyHalvingInterval = 690000;
         consensus.BIP16Height = 0;
         consensus.BIP34Height = 1;

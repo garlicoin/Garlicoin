@@ -209,19 +209,19 @@ BOOST_AUTO_TEST_CASE(base58_keys_invalid)
 }
 
 
-// Mainnet can decode Bech32m addresses before activation; payment is gated separately.
+// PQ is disabled on all default networks; regtest requires explicit opt-in.
 BOOST_AUTO_TEST_CASE(pq_address_network_configuration)
 {
     const auto main = CreateChainParams(CBaseChainParams::MAIN);
     const auto test = CreateChainParams(CBaseChainParams::TESTNET);
     const auto reg = CreateChainParams(CBaseChainParams::REGTEST);
-    BOOST_CHECK_EQUAL(main->GetConsensus().MLDSA65Height, 6860000);
+    BOOST_CHECK_EQUAL(main->GetConsensus().MLDSA65Height, -1);
     BOOST_CHECK(main->GetConsensus().MLDSA65Mainnet);
     BOOST_CHECK_EQUAL(test->GetConsensus().MLDSA65Height, -1);
     BOOST_CHECK(!test->GetConsensus().MLDSA65Mainnet);
     BOOST_CHECK_EQUAL(reg->GetConsensus().MLDSA65Height, -1);
     BOOST_CHECK(!reg->GetConsensus().MLDSA65Mainnet);
-    BOOST_CHECK(IsValidDestinationString("grlc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sp5hcr0", *main));
+    BOOST_CHECK(!IsValidDestinationString("grlc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0sp5hcr0", *main));
     BOOST_CHECK(!IsValidDestinationString("tgrlc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0s74rmyy", *test));
     BOOST_CHECK(!IsValidDestinationString("rgrlc1pqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0slekf58", *reg));
     BOOST_CHECK(IsValidDestinationString("grlc1qqqqsyqcyq5rqwzqfpg9scrgwpugpzysnzs23v9ccrydpk8qarc0strh3mn", *main));
@@ -231,12 +231,13 @@ BOOST_AUTO_TEST_CASE(pq_mainnet_activation_boundary)
 {
     const auto main = CreateChainParams(CBaseChainParams::MAIN);
     auto params = main->GetConsensus();
-    const int height = params.MLDSA65Height;
-    BOOST_REQUIRE_EQUAL(height, 6860000);
+    BOOST_REQUIRE_EQUAL(params.MLDSA65Height, -1);
     BOOST_REQUIRE(params.MLDSA65Mainnet);
+    // Exercise the previously proposed height, not an actual deployment.
+    const int height = 6860000;
 
-    // Synthetic indices at the real activation height. Model already-active
-    // mainnet CSV and SegWit without building millions of historical indices.
+    // Synthetic indices model already-active mainnet CSV and SegWit without
+    // building millions of historical indices.
     params.vDeployments[Consensus::DEPLOYMENT_CSV].nStartTime = Consensus::BIP9Deployment::ALWAYS_ACTIVE;
     params.vDeployments[Consensus::DEPLOYMENT_SEGWIT].nStartTime = Consensus::BIP9Deployment::ALWAYS_ACTIVE;
     CBlockIndex before, activation, after;
@@ -250,6 +251,18 @@ BOOST_AUTO_TEST_CASE(pq_mainnet_activation_boundary)
     const CScript pqScript = CScript() << OP_1 << std::vector<unsigned char>(32, 1);
     const CScript legacyScript = CScript() << OP_TRUE;
     LOCK(cs_main);
+    // The shipped mainnet configuration must remain inactive even past
+    // the previously proposed activation height.
+    BOOST_CHECK_EQUAL(GetBlockScriptFlags(&before, params) & pqFlags, 0U);
+    BOOST_CHECK_EQUAL(GetBlockScriptFlags(&activation, params) & pqFlags, 0U);
+    BOOST_CHECK_EQUAL(GetBlockScriptFlags(&after, params) & pqFlags, 0U);
+    BOOST_CHECK(!IsMLDSA65PaymentActive(&before, params));
+    BOOST_CHECK(!IsMLDSA65PaymentActive(&activation, params));
+    BOOST_CHECK(!IsMLDSA65PaymentActive(&after, params));
+
+    // A hypothetical future activation retains the mainnet-domain rules.
+    // Only this local copy is modified, never the shipped chain parameters.
+    params.MLDSA65Height = height;
     BOOST_CHECK_EQUAL(GetBlockScriptFlags(&before, params) & pqFlags, 0U);
     BOOST_CHECK_EQUAL(GetBlockScriptFlags(&activation, params) & pqFlags, pqFlags);
     BOOST_CHECK_EQUAL(GetBlockScriptFlags(&after, params) & pqFlags, pqFlags);

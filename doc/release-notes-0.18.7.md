@@ -4,31 +4,32 @@ Garlicoin Core 0.18.7 release notes
 ML-DSA-65 post-quantum signatures
 --------------------------------
 
-This release introduces a fixed-height soft fork for native witness v1/32
-ML-DSA-65 signatures on Garlicoin mainnet at block 6,860,000 (approximately
-1 January 2027; the actual date depends on block production).
-Miners and validating node operators should upgrade before that height.
-Existing legacy and SegWit addresses and ordinary RPC calls remain supported.
-Older nodes can follow valid blocks but cannot independently enforce the new
-signature rules. Upgrade for full validation.
+This release contains the implementation of native witness v1/32 ML-DSA-65
+signatures, but does not activate the new consensus rules on mainnet or
+testnet. No mainnet activation height is scheduled. Existing legacy and
+SegWit addresses, ordinary RPC calls and the default address type remain
+supported. Upgrading to 0.18.7 is not a vote for or activation of the PQ
+soft fork. A future activation requires a separate release decision.
 
-An existing chainstate that crosses activation without persisted 0.18.7 PQ
-validation evidence is refused at startup, including after an old-client
-downgrade or interrupted database flush. Full nodes can restart with
-`-reindex-chainstate` to validate locally stored blocks; if block history
-has been pruned, use `-reindex` to redownload and validate the blockchain.
-Nodes upgraded before activation and continuously enforcing the new rules
-do not need this rebuild, including normally operating pruned nodes.
+PQ address generation, PQ signing and recovery are available only in an
+explicitly configured regtest after confirmed activation and witness
+enforcement. Use a fresh isolated regtest data directory with
+`-regtestmldsaheight=<height>`. The wallet must be encrypted and unlocked
+for PQ key operations. Do not send real GRLC to experimental PQ addresses
+or manually constructed v1/32 outputs: mainnet does not enforce ML-DSA-65
+signatures in this release.
 
-Do not request or send payments to post-quantum addresses before the
-activation block is confirmed and witness rules are active. Wallet creation,
-sending and spending are gated on confirmed activation. The default address
-type is unchanged. ML-DSA-65 addresses use Bech32m (grlc1p...); creating them
-requires an encrypted, unlocked wallet. Testnet remains disabled.
-Regtest retains its isolated opt-in height.
+The implementation retains activation-aware chainstate validation and
+wallet compatibility safeguards for regtest and a potential future
+mainnet deployment. This release does not establish mainnet activation
+readiness; miner and economic infrastructure adoption must be evaluated
+separately.
 
 Wallet and RPC
 --------------
+
+The following PQ-specific features are for opted-in regtest only in 0.18.7.
+Ordinary wallet fixes also apply on mainnet.
 
 - Optional mldsa65 address type for getnewaddress and getrawchangeaddress.
 - New RPCs: getpqaddressinfo, recoverpqkeys and signpqrawtransaction.

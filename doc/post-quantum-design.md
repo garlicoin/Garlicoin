@@ -802,15 +802,23 @@ remain required.
 
 ## 0.18.7 release preparation (2026-12-06)
 
-The preparation branch sets the agreed mainnet height to 6860000. Earlier
-sections describe research/RC history, not the current height. Mainnet uses
-its existing distinct signature and wallet derivation domains; regtest
-remains opt-in and testnet disabled. Wallet payments require confirmed
-activation and witness enforcement. The pinned dependency is now OpenSSL
-3.5.10. The existing conservative 1000-sigop charge per PQ input is retained
-pending measured resource review; no new consensus limits are introduced.
-Publication remains gated on final validation, miner readiness and the
-outstanding security review and UTXO checks. No independent audit is claimed.
+The preparation branch initially proposed mainnet activation at height
+6860000. On 2026-12-07 the maintainer decided to defer activation and ship
+0.18.7 with mainnet MLDSA65Height=-1. Testnet remains disabled; regtest
+retains its bound explicit opt-in height. The former height is historical,
+not scheduled. Mainnet signature and wallet derivation domains are retained
+for a future release. Wallet PQ payments require confirmed activation and
+witness enforcement; disabled networks retain legacy future-witness
+consensus semantics. Do not fund native v1/32 outputs on mainnet.
+
+The staged rollout separates software adoption from consensus activation.
+Legacy validators cannot enforce PQ signatures; hostile mining and local
+block finalization may create persistent divergent views. Evaluate miner
+enforcement readiness, exchange/node adoption and operational recovery
+before a separate activation decision. The pinned dependency remains
+OpenSSL 3.5.10. The existing conservative 1000-sigop charge per PQ input
+is retained for activated regtest. Publication still requires exact-tag
+release and PQ validation. No independent certification is claimed.
 
 ## Final wallet compatibility — explicit PQ initialization
 
