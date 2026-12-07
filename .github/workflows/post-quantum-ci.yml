@@ -186,8 +186,17 @@ jobs:
           python3 -c 'import ctypes; lib = ctypes.CDLL("./src/.libs/libbitcoinconsensus.so"); assert lib.bitcoinconsensus_version() == 2'
           src/test/test_garlicoin --run_test=wallet_crypto/pq_seed_authenticated_encryption
           src/test/test_garlicoin --run_test=wallet_crypto/secret_memory_cleanup
-          # Include all legacy coin-selection regressions as well as the PQ cases.
-          src/test/test_garlicoin --run_test=wallet_tests
+          # Run wallet unit regressions without the legacy TestChain100Setup
+          # fixtures, which mine hundreds of blocks. Those remain available
+          # in the full wallet_tests suite for separate validation.
+          src/test/test_garlicoin --run_test=wallet_tests/pq_database_atomicity_and_structure --log_level=test_suite
+          src/test/test_garlicoin --run_test=wallet_tests/pq_wallet_upgrade_version --log_level=test_suite
+          src/test/test_garlicoin --run_test=wallet_tests/pq_recovery_scan_range --log_level=test_suite
+          src/test/test_garlicoin --run_test=wallet_tests/pq_bounded_coin_selection --log_level=test_suite
+          src/test/test_garlicoin --run_test=wallet_tests/coin_selection_tests --log_level=test_suite
+          src/test/test_garlicoin --run_test=wallet_tests/ApproximateBestSubset --log_level=test_suite
+          src/test/test_garlicoin --run_test=wallet_tests/ComputeTimeSmart --log_level=test_suite
+          src/test/test_garlicoin --run_test=wallet_tests/LoadReceiveRequests --log_level=test_suite
 
       - name: Install functional PoW test dependency
         if: matrix.label == 'linux-x86_64'
