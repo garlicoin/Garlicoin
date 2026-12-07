@@ -202,6 +202,27 @@ class MLDSA65StandardPolicy(BitcoinTestFramework):
             assert_equal(receiver.getrawmempool(), [])
             self.log.info("AUD-02 %s broadcast=%d: wallet state and relay unchanged across restart", mode, broadcast)
 
+        # AUD-03: a mixed wallet must not auto-select the exact-match
+        # 5 GRLC PQ coin when funding an unsigned ordinary transaction.
+        ordinary_address = receiver.getnewaddress("", "legacy")
+        ordinary_id = sender.sendtoaddress(ordinary_address, Decimal("8"))
+        ordinary_tx = FromHex(CTransaction(), sender.gettransaction(ordinary_id)["hex"])
+        mixed_block = block(c.hash, HEIGHT + 3, [ordinary_tx])
+        accept(sender, mixed_block)
+        sync_blocks([sender, receiver])
+        assert_equal(receiver.getreceivedbyaddress(ordinary_address), 8)
+        pq_coin = next(o for o in receiver.listunspent(1) if o["address"] == payee)
+        raw = receiver.createrawtransaction([], {legacy: Decimal("5")})
+        funded = receiver.fundrawtransaction(raw)
+        funded_tx = receiver.decoderawtransaction(funded["hex"])
+        assert_equal(len(funded_tx["vin"]), 1)
+        assert_equal(funded_tx["vin"][0]["txid"], ordinary_id)
+        preset = receiver.createrawtransaction(
+            [{"txid": pq_coin["txid"], "vout": pq_coin["vout"]}], {legacy: Decimal("4")})
+        assert_raises_rpc_error(-4, "fundrawtransaction does not support ML-DSA-65 inputs",
+                                receiver.fundrawtransaction, preset)
+        self.log.info("AUD-03 mixed unsigned funding and explicit PQ rejection passed")
+
         # Force selection of the confirmed 5 GRLC PQ output. With a
         # 0.001 GRLC/kB fee rate and a 5000-vbyte sigop-adjusted input,
         # provisional change 0.018 would become 0.013 after fees:

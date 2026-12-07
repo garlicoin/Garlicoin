@@ -903,3 +903,19 @@ incoming/block notification handling and consensus are unchanged.
 The strict regtest suite injects outgoing BDB aborts before the record and
 before commit and checks history, UTXOs, mempool and restart with broadcast
 enabled and disabled.
+
+## Audit follow-up: bounded coin selection (AUD-03)
+
+Unsigned funding excludes PQ inputs before selection and does not prepare
+the PQ keypool. Explicit PQ inputs in fundrawtransaction are rejected with
+a dedicated diagnostic; manually constructed PQ-only transactions can use
+signpqrawtransaction. Signed selection retains at most the allowed number
+of eligible PQ candidates per confirmation/ancestor-policy pass, prioritizing
+larger values when limiting the candidate pool. Caller-selected inputs count
+against the same budget and are not silently replaced. If mixed scripts
+exceed the actual sigop budget, automatic selection retries with strictly
+fewer PQ inputs and recalculates fees. This bounded heuristic is not an
+exhaustive search over all possible UTXO sets. The standard and consensus
+limits remain unchanged. Unit tests cover the count boundary, eligible
+alternatives and zero/reduced budgets; strict regtest covers a mixed-wallet
+unsigned funding and explicit PQ rejection.

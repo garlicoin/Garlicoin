@@ -3005,10 +3005,36 @@ static void ApproximateBestSubset(const std::vector<CInputCoin>& vValue, const C
 }
 
 bool CWallet::SelectCoinsMinConf(const CAmount& nTargetValue, const int nConfMine, const int nConfTheirs, const uint64_t nMaxAncestors, std::vector<COutput> vCoins,
-                                 std::set<CInputCoin>& setCoinsRet, CAmount& nValueRet) const
+                                 std::set<CInputCoin>& setCoinsRet, CAmount& nValueRet, int maxPQInputs) const
 {
     setCoinsRet.clear();
     nValueRet = 0;
+
+    // Restrict only eligible PQ candidates, not ordinary UTXOs. Retain the
+    // largest eligible PQ values when the count exceeds the remaining budget.
+    // The existing stochastic subset selector still chooses from that set.
+    if (maxPQInputs >= 0) {
+        std::vector<COutput> pqCoins;
+        vCoins.erase(std::remove_if(vCoins.begin(), vCoins.end(),
+            [&](const COutput& output) {
+                if (!IsMLDSA65Script(output.tx->tx->vout[output.i].scriptPubKey)) return false;
+                if (maxPQInputs > 0 && output.fSpendable &&
+                    output.nDepth >= (output.tx->IsFromMe(ISMINE_ALL) ? nConfMine : nConfTheirs) &&
+                    mempool.TransactionWithinChainLimit(output.tx->GetHash(), nMaxAncestors)) {
+                    pqCoins.push_back(output);
+                }
+                return true;
+            }), vCoins.end());
+        const size_t limit = static_cast<size_t>(maxPQInputs);
+        if (pqCoins.size() > limit) {
+            std::partial_sort(pqCoins.begin(), pqCoins.begin() + limit, pqCoins.end(),
+                [](const COutput& a, const COutput& b) {
+                    return a.tx->tx->vout[a.i].nValue > b.tx->tx->vout[b.i].nValue;
+                });
+            pqCoins.erase(pqCoins.begin() + limit, pqCoins.end());
+        }
+        vCoins.insert(vCoins.end(), pqCoins.begin(), pqCoins.end());
+    }
 
     // List of values less than target
     boost::optional<CInputCoin> coinLowestLarger;
@@ -3110,7 +3136,7 @@ bool CWallet::SelectCoinsMinConf(const CAmount& nTargetValue, const int nConfMin
     return true;
 }
 
-bool CWallet::SelectCoins(const std::vector<COutput>& vAvailableCoins, const CAmount& nTargetValue, std::set<CInputCoin>& setCoinsRet, CAmount& nValueRet, const CCoinControl* coinControl) const
+bool CWallet::SelectCoins(const std::vector<COutput>& vAvailableCoins, const CAmount& nTargetValue, std::set<CInputCoin>& setCoinsRet, CAmount& nValueRet, const CCoinControl* coinControl, int maxPQInputs) const
 {
     std::vector<COutput> vCoins(vAvailableCoins);
 
@@ -3124,6 +3150,9 @@ bool CWallet::SelectCoins(const std::vector<COutput>& vAvailableCoins, const CAm
             nValueRet += out.tx->tx->vout[out.i].nValue;
             setCoinsRet.insert(CInputCoin(out.tx, out.i));
         }
+        if (maxPQInputs >= 0 && std::count_if(setCoinsRet.begin(), setCoinsRet.end(),
+            [](const CInputCoin& coin) { return IsMLDSA65Script(coin.txout.scriptPubKey); }) > maxPQInputs)
+            return false;
         return (nValueRet >= nTargetValue);
     }
 
@@ -3149,6 +3178,15 @@ bool CWallet::SelectCoins(const std::vector<COutput>& vAvailableCoins, const CAm
             return false; // TODO: Allow non-wallet inputs
     }
 
+    // Preset PQ inputs consume the same budget as automatically selected
+    // inputs. Never silently remove a caller-selected input.
+    if (maxPQInputs >= 0) {
+        const auto presetPQ = std::count_if(setPresetCoins.begin(), setPresetCoins.end(),
+            [](const CInputCoin& coin) { return IsMLDSA65Script(coin.txout.scriptPubKey); });
+        if (presetPQ > maxPQInputs) return false;
+        maxPQInputs -= static_cast<int>(presetPQ);
+    }
+
     // remove preset inputs from vCoins
     for (std::vector<COutput>::iterator it = vCoins.begin(); it != vCoins.end() && coinControl && coinControl->HasSelected();)
     {
@@ -3162,13 +3200,13 @@ bool CWallet::SelectCoins(const std::vector<COutput>& vAvailableCoins, const CAm
     bool fRejectLongChains = gArgs.GetBoolArg("-walletrejectlongchains", DEFAULT_WALLET_REJECT_LONG_CHAINS);
 
     bool res = nTargetValue <= nValueFromPresetInputs ||
-        SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 1, 6, 0, vCoins, setCoinsRet, nValueRet) ||
-        SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 1, 1, 0, vCoins, setCoinsRet, nValueRet) ||
-        (bSpendZeroConfChange && SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 0, 1, 2, vCoins, setCoinsRet, nValueRet)) ||
-        (bSpendZeroConfChange && SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 0, 1, std::min((size_t)4, nMaxChainLength/3), vCoins, setCoinsRet, nValueRet)) ||
-        (bSpendZeroConfChange && SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 0, 1, nMaxChainLength/2, vCoins, setCoinsRet, nValueRet)) ||
-        (bSpendZeroConfChange && SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 0, 1, nMaxChainLength, vCoins, setCoinsRet, nValueRet)) ||
-        (bSpendZeroConfChange && !fRejectLongChains && SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 0, 1, std::numeric_limits<uint64_t>::max(), vCoins, setCoinsRet, nValueRet));
+        SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 1, 6, 0, vCoins, setCoinsRet, nValueRet, maxPQInputs) ||
+        SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 1, 1, 0, vCoins, setCoinsRet, nValueRet, maxPQInputs) ||
+        (bSpendZeroConfChange && SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 0, 1, 2, vCoins, setCoinsRet, nValueRet, maxPQInputs)) ||
+        (bSpendZeroConfChange && SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 0, 1, std::min((size_t)4, nMaxChainLength/3), vCoins, setCoinsRet, nValueRet, maxPQInputs)) ||
+        (bSpendZeroConfChange && SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 0, 1, nMaxChainLength/2, vCoins, setCoinsRet, nValueRet, maxPQInputs)) ||
+        (bSpendZeroConfChange && SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 0, 1, nMaxChainLength, vCoins, setCoinsRet, nValueRet, maxPQInputs)) ||
+        (bSpendZeroConfChange && !fRejectLongChains && SelectCoinsMinConf(nTargetValue - nValueFromPresetInputs, 0, 1, std::numeric_limits<uint64_t>::max(), vCoins, setCoinsRet, nValueRet, maxPQInputs));
 
     // because SelectCoinsMinConf clears the setCoinsRet, we now add the possible inputs to the coinset
     setCoinsRet.insert(setPresetCoins.begin(), setPresetCoins.end());
@@ -3362,7 +3400,7 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
         LOCK2(cs_main, cs_wallet);
         // A PQ pool requiring explicit recovery must not prevent use of
         // independent legacy coins. A legacy-only wallet never initializes PQ.
-        const bool pqReady = !IsLocked() && PreparePQIfInitialized();
+        const bool pqReady = sign && !IsLocked() && PreparePQIfInitialized();
         {
             std::vector<COutput> vAvailableCoins;
             const auto& params = Params().GetConsensus();
@@ -3377,8 +3415,42 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                 strFailReason = "ML-DSA-65 payment requires confirmed activation";
                 return false;
             }
+            // Unsigned funding cannot use PQ inputs. Explicit ordinary
+            // change is likewise incompatible with a PQ-funded send.
+            const bool pqAllowed = pqExperiment && pqReady &&
+                (boost::get<CNoDestination>(&coin_control.destChange) ||
+                 IsMLDSA65Script(GetScriptForDestination(coin_control.destChange)));
+            int maxPQInputs = pqExperiment
+                ? (pqAllowed ? static_cast<int>(MAX_STANDARD_TX_SIGOPS_COST / MLDSA65_SIGOP_COST) : 0)
+                : -1;
+            const int initialPQBudget = maxPQInputs;
+
+            std::vector<COutPoint> selectedInputs;
+            coin_control.ListSelected(selectedInputs);
+            size_t selectedPQ = 0;
+            if (pqExperiment) {
+                for (const auto& outpoint : selectedInputs) {
+                    const CWalletTx* prev = GetWalletTx(outpoint.hash);
+                    if (!prev || outpoint.n >= prev->tx->vout.size() ||
+                        !IsMLDSA65Script(prev->tx->vout[outpoint.n].scriptPubKey)) continue;
+                    ++selectedPQ;
+                    if (!sign) {
+                        strFailReason = "fundrawtransaction does not support ML-DSA-65 inputs; construct a raw transaction and use signpqrawtransaction";
+                        return false;
+                    }
+                    if (!pqAllowed || !PQWalletActive() || prev->GetDepthInMainChain() < 1) {
+                        strFailReason = "Selected ML-DSA-65 inputs require successful recovery, confirmed coins, active ML-DSA-65 and compatible change";
+                        return false;
+                    }
+                }
+                if (selectedPQ > static_cast<size_t>(maxPQInputs)) {
+                    strFailReason = "Too many selected ML-DSA-65 inputs";
+                    return false;
+                }
+            }
+
             AvailableCoins(vAvailableCoins, true, &coin_control);
-            if (!pqReady) {
+            if (pqExperiment && !pqAllowed) {
                 vAvailableCoins.erase(std::remove_if(vAvailableCoins.begin(), vAvailableCoins.end(),
                     [](const COutput& coin) {
                         return IsMLDSA65Script(coin.tx->tx->vout[coin.i].scriptPubKey);
@@ -3474,9 +3546,11 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                 if (pick_new_inputs) {
                     nValueIn = 0;
                     setCoins.clear();
-                    if (!SelectCoins(vAvailableCoins, nValueToSelect, setCoins, nValueIn, &coin_control))
+                    if (!SelectCoins(vAvailableCoins, nValueToSelect, setCoins, nValueIn, &coin_control, maxPQInputs))
                     {
-                        strFailReason = _("Insufficient funds");
+                        strFailReason = maxPQInputs < initialPQBudget
+                            ? "Insufficient funds within ML-DSA-65 sigop budget"
+                            : _("Insufficient funds");
                         return false;
                     }
                 }
@@ -3491,7 +3565,7 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                         return false;
                     }
                 }
-                if (pqInputs > 16) {
+                if (pqInputs > MAX_STANDARD_TX_SIGOPS_COST / MLDSA65_SIGOP_COST) {
                     strFailReason = "Too many ML-DSA-65 inputs";
                     return false;
                 }
@@ -3570,7 +3644,18 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                     pqSigOpCost = GetTransactionSigOpCost(CTransaction(txNew), prevouts,
                         STANDARD_SCRIPT_VERIFY_FLAGS | MLDSA65ScriptFlags(params.MLDSA65Mainnet));
                     if (pqSigOpCost > MAX_STANDARD_TX_SIGOPS_COST) {
-                        strFailReason = "Transaction exceeds experimental sigop budget";
+                        // Legacy inputs and output scripts also consume sigops.
+                        // Retry with a strictly smaller PQ budget, including
+                        // a legacy-only attempt where no PQ inputs are preset.
+                        // Each retry recomputes fees/change from scratch.
+                        if (pqInputs > selectedPQ &&
+                            (!coin_control.HasSelected() || coin_control.fAllowOtherInputs)) {
+                            maxPQInputs = static_cast<int>(pqInputs) - 1;
+                            nFeeRet = 0;
+                            pick_new_inputs = true;
+                            continue;
+                        }
+                        strFailReason = "Transaction exceeds ML-DSA-65 sigop budget";
                         return false;
                     }
                 }

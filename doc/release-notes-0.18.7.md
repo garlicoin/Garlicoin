@@ -53,6 +53,12 @@ Wallet and RPC
   A database failure is reported to RPC/GUI, including with walletbroadcast
   disabled. Restart and inspect transaction history before retrying a failed
   write; if the wallet has PQ records, explicit recovery may be required.
+- Unsigned fundrawtransaction selects only ordinary inputs and rejects
+  explicitly supplied ML-DSA-65 inputs. For manually constructed PQ-only
+  transactions use signpqrawtransaction. Automatic signed coin selection
+  accounts for the PQ input limit and retries with a smaller PQ budget if
+  other scripts exhaust the standard sigop budget. Explicit selections
+  are not silently replaced.
 - Activation-aware relay, dust and signature validation. Other unknown
   witness versions and lengths remain nonstandard.
 - Back up wallet.dat before upgrading and keep recent encrypted backups.
