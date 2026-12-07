@@ -12,6 +12,14 @@ Existing legacy and SegWit addresses and ordinary RPC calls remain supported.
 Older nodes can follow valid blocks but cannot independently enforce the new
 signature rules. Upgrade for full validation.
 
+An existing chainstate that crosses activation without persisted 0.18.7 PQ
+validation evidence is refused at startup, including after an old-client
+downgrade or interrupted database flush. Full nodes can restart with
+`-reindex-chainstate` to validate locally stored blocks; if block history
+has been pruned, use `-reindex` to redownload and validate the blockchain.
+Nodes upgraded before activation and continuously enforcing the new rules
+do not need this rebuild, including normally operating pruned nodes.
+
 Do not request or send payments to post-quantum addresses before the
 activation block is confirmed and witness rules are active. Wallet creation,
 sending and spending are gated on confirmed activation. The default address

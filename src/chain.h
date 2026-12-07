@@ -160,6 +160,10 @@ enum BlockStatus: uint32_t {
     BLOCK_FAILED_MASK        =   BLOCK_FAILED_VALID | BLOCK_FAILED_CHILD,
 
     BLOCK_OPT_WITNESS       =   128, //!< block data in blk*.data was received with a witness-enforcing client
+    // Persisted proof of successful ConnectBlock under the configured 0.18.7
+    // ML-DSA-65 rules. Older clients do not set this bit. Do not reuse it for
+    // a different activation schedule or signature domain.
+    BLOCK_OPT_MLDSA65_VALIDATED = 256,
 };
 
 /** The block chain is a tree shaped structure starting with the

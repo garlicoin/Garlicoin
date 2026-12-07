@@ -108,10 +108,36 @@ class MLDSA65LegacyCompatibility(BitcoinTestFramework):
         assert_raises_rpc_error(-4, "active opt-in regtest", new.getnewaddress, "", "mldsa65")
         self.log.info("Bidirectional legacy/SegWit payment relay and native mining passed before activation")
 
-        # A block from the actual old miner can cross the experimental
-        # boundary when it obeys the new rules; it has no PQ inputs.
-        mine(old, old_mining)
+        # Simulate a late upgrade using an actual old binary on the
+        # same disposable, pre-activation datadir. The old client can
+        # follow the activation block, but cannot record PQ validation.
+        self.stop_node(0)
+        new_binary = new.args[0]
+        new.args[0] = old.args[0]
+        self.start_node(0, old.extra_args)
+        connect()
+        assert_equal(new.getnetworkinfo()["version"], 180600)
+        assert_equal(new.getblockcount(), HEIGHT - 1)
+        tip = mine(old, old_mining)
+        self.stop_node(0)
+        new.args[0] = new_binary
+
+        for extra in ([], ["-prune=550"]):
+            result = subprocess.run(new.args + new.extra_args + extra,
+                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
+            assert result.returncode != 0, result.stdout
+            assert b"Missing ML-DSA-65 validation evidence" in result.stderr, result.stderr.decode(errors="replace")
+        # A local rebuild must validate the stored blocks rather than
+        # accepting the previously unmarked chainstate. No network download
+        # is needed for this full-history test datadir.
+        self.start_node(0, new.extra_args + ["-reindex-chainstate"])
+        wait_until(lambda: new.getbestblockhash() == tip, timeout=120)
         assert_equal(new.getblockcount(), HEIGHT)
+        self.restart_node(0)
+        assert_equal(new.getbestblockhash(), tip)
+        connect()
+        self.log.info("Actual 0.18.6 chainstate across activation rejected; local rebuild and restart passed")
+
         passphrase = "disposable-mixed-version-regtest"
         new.node_encrypt_wallet(passphrase)
         self.start_node(0)

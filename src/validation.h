@@ -446,6 +446,11 @@ public:
     bool VerifyDB(const CChainParams& chainparams, CCoinsView *coinsview, int nCheckLevel, int nCheckDepth);
 };
 
+/** Before replay/loading the UTXO database, require PQ validation evidence
+ * for every post-activation ancestor of its best block or both replay heads. */
+bool CheckPQChainstate(const Consensus::Params& params, const CCoinsView& view,
+                       const BlockMap& blockIndex, std::string& error);
+
 /** Replay blocks that aren't fully applied to the database. */
 bool ReplayBlocks(const CChainParams& params, CCoinsView* view);
 
