@@ -769,6 +769,24 @@ BOOST_AUTO_TEST_CASE(pq_recovery_scan_range)
     // Clearing the anchor after pool growth restarts at the original floor.
     BOOST_CHECK(CWallet::PQRecoveryStart(tip, 5, false, nullptr) == &blocks[5]);
     BOOST_CHECK(CWallet::PQRecoveryStart(tip, 5, true, nullptr) == &blocks[0]);
+
+    // An abort must remain set for the lifetime of a multi-pass reservation;
+    // a failed attempt to reserve concurrently must not reset it.
+    CWallet wallet;
+    {
+        WalletRescanReserver first(&wallet);
+        BOOST_REQUIRE(first.reserve());
+        BOOST_CHECK(!wallet.IsAbortingRescan());
+        wallet.AbortRescan();
+        WalletRescanReserver second(&wallet);
+        BOOST_CHECK(!second.reserve());
+        BOOST_CHECK(wallet.IsAbortingRescan());
+    }
+    {
+        WalletRescanReserver fresh(&wallet);
+        BOOST_REQUIRE(fresh.reserve());
+        BOOST_CHECK(!wallet.IsAbortingRescan());
+    }
 }
 
 BOOST_AUTO_TEST_CASE(pq_database_atomicity_and_structure)
