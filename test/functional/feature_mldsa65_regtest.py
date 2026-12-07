@@ -737,8 +737,9 @@ class MLDSA65Regtest(BitcoinTestFramework):
         start_time = time.monotonic()
         def partial_pool():
             info = activated.getwalletinfo()
-            derived = info["pq_next_external"] + info["pq_keypoolsize"]
-            return info["pq_recovery_required"] and 0 < derived < large_target
+            derived = (info["pq_next_external"] + info["pq_keypoolsize"] +
+                       info["pq_next_internal"] + info["pq_keypoolsize_hd_internal"])
+            return info["pq_recovery_required"] and 0 < derived < 2 * large_target
         with ThreadPoolExecutor(max_workers=1) as executor:
             job = executor.submit(recovery_rpc.recoverpqkeys, large_target)
             wait_until(partial_pool, timeout=60)
@@ -752,13 +753,15 @@ class MLDSA65Regtest(BitcoinTestFramework):
         self.log.info("AUD-06 large recovery interrupted after %.3fs", time.monotonic() - start_time)
         interrupted = activated.getwalletinfo()
         assert_equal(interrupted["pq_recovery_required"], True)
-        derived = interrupted["pq_next_external"] + interrupted["pq_keypoolsize"]
-        assert 0 < derived < large_target
+        derived = (interrupted["pq_next_external"] + interrupted["pq_keypoolsize"],
+                   interrupted["pq_next_internal"] + interrupted["pq_keypoolsize_hd_internal"])
+        assert 0 < sum(derived) < 2 * large_target
         assert_raises_rpc_error(-4, "Failed to persist", activated.getnewaddress, "", "mldsa65")
         self.restart_node(0)
         reopened = activated.getwalletinfo()
         assert_equal(reopened["pq_recovery_required"], True)
-        assert_equal(reopened["pq_next_external"] + reopened["pq_keypoolsize"], derived)
+        assert_equal((reopened["pq_next_external"] + reopened["pq_keypoolsize"],
+                      reopened["pq_next_internal"] + reopened["pq_keypoolsize_hd_internal"]), derived)
         activated.walletpassphrase(passphrase, 600)
         resumed = time.monotonic()
         activated.recoverpqkeys(2048)
