@@ -983,3 +983,18 @@ checks, wallet history and mempool processing can still take locks; this is
 not a claim of a hard real-time latency bound. Functional regression includes
 concurrent RPC, cancellation after a durable batch, restart and successful
 recovery; real timings on slow hardware remain to be measured.
+
+
+## AUD-08 — activation-transition-only PQ mempool cleanup
+
+Capture next-block ML-DSA-65 policy under cs_main before disconnection in
+ActivateBestChainStep and InvalidateBlock. Pass it to UpdateMempoolForReorg
+on all success and error paths. Only run the additional full PQ mempool
+scan when that policy was active and is inactive at the resulting tip,
+including loss of witness activation. No extra scan on inactive-to-inactive,
+active-to-active, or inactive-to-active transitions. The ordinary generic
+removeForReorg, re-admission under current policy, size/expiry handling,
+and recursive descendant eviction are unchanged. Strict-policy regtest
+checks the actual cleanup log count around the boundary and ordinary
+rewinds; existing permissive tests cover PQ spending and legacy descendants.
+No consensus changes or measured performance claims.

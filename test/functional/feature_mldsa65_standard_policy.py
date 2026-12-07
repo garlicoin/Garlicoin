@@ -4,6 +4,7 @@
 """Exercise PQ relay under strict mainnet-like standardness on regtest."""
 import copy
 from decimal import Decimal
+import os
 import time
 
 from feature_mldsa65_regtest import HEIGHT, BLOCK_SPACING, next_bits, solve_garlicoin
@@ -35,6 +36,13 @@ class MLDSA65StandardPolicy(BitcoinTestFramework):
         clock = int(time.time()) - (HEIGHT + 20) * BLOCK_SPACING
         parent = sender.getbestblockhash()
         first = None
+
+        def cleanup_count(node):
+            # The framework enables debug logging. Count the actual extra
+            # PQ scan, not the existing generic removeForReorg pass.
+            path = os.path.join(node.datadir, "regtest", "debug.log")
+            with open(path, "r", encoding="utf-8", errors="replace") as log:
+                return log.read().count("PQ mempool cleanup: next-block activation lost")
 
         def block(parent_hash, height, txs=()):
             coinbase = create_coinbase(height)
@@ -70,6 +78,16 @@ class MLDSA65StandardPolicy(BitcoinTestFramework):
                 tx.vout[0].scriptPubKey = CScript([OP_1, bytes([1]) * 32])
                 assert_raises_rpc_error(-26, "scriptpubkey", sender.sendrawtransaction,
                                         tx.serialize().hex(), True)
+                # Reorganize wholly below activation. No PQ-specific full
+                # scan is needed; re-admission still uses current policy.
+                for node in (sender, receiver):
+                    scans = cleanup_count(node)
+                    node.invalidateblock(b.hash)
+                    assert_equal(node.getblockcount(), HEIGHT - 3)
+                    assert_equal(cleanup_count(node), scans)
+                    node.reconsiderblock(b.hash)
+                    assert_equal(node.getbestblockhash(), b.hash)
+                    assert_equal(cleanup_count(node), scans)
 
         assert_equal(sender.getbalance(), 50)
         passphrase = "strict-policy-disposable-wallet"
@@ -112,17 +130,27 @@ class MLDSA65StandardPolicy(BitcoinTestFramework):
         # Rewind across the activation boundary: next-block policy remains
         # active at tip 104, but both mempools must evict funding at tip 103.
         for node in (sender, receiver):
+            scans = cleanup_count(node)
             node.invalidateblock(chain[HEIGHT])
             assert_equal(node.getblockcount(), HEIGHT - 1)
             assert funding_id in node.getrawmempool()
+            assert_equal(cleanup_count(node), scans)
             node.invalidateblock(chain[HEIGHT - 1])
             assert_equal(node.getblockcount(), HEIGHT - 2)
             assert_equal(node.getrawmempool(), [])
+            assert_equal(cleanup_count(node), scans + 1)
             assert_raises_rpc_error(-26, "scriptpubkey", node.sendrawtransaction, funding_hex, True)
+            # A second rewind after deactivation must not scan again.
+            node.invalidateblock(chain[HEIGHT - 2])
+            assert_equal(node.getblockcount(), HEIGHT - 3)
+            assert_equal(cleanup_count(node), scans + 1)
         for node in (sender, receiver):
+            scans = cleanup_count(node)
+            node.reconsiderblock(chain[HEIGHT - 2])
             node.reconsiderblock(chain[HEIGHT - 1])
             node.reconsiderblock(chain[HEIGHT])
             assert_equal(node.getblockcount(), HEIGHT)
+            assert_equal(cleanup_count(node), scans)
         if funding_id not in sender.getrawmempool():
             assert_equal(sender.sendrawtransaction(funding_hex, True), funding_id)
         if funding_id not in receiver.getrawmempool():
