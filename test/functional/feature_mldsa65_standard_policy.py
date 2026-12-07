@@ -274,6 +274,37 @@ class MLDSA65StandardPolicy(BitcoinTestFramework):
         wait_until(lambda: near_dust in sender.getrawmempool(), timeout=60)
         assert_equal(receiver.lockunspent(True, others), True)
         self.log.info("PQ near-dust change safely discarded; unsupported wallet bumpfee rejected")
+
+        # A PQ coin exactly matches the payment amount before fees. At this
+        # rate its fee alone is 0.075 GRLC, while the ordinary coin can pay.
+        fee_cases = [(receiver.getnewaddress("", "mldsa65"), receiver.getnewaddress("", "legacy"))
+                     for _ in range(2)]
+        amounts = {}
+        for pq_address, legacy_address in fee_cases:
+            amounts[pq_address] = Decimal("0.02")
+            amounts[legacy_address] = Decimal("0.04")
+        fee_funding_id = sender.sendmany("", amounts)
+        fee_funding = FromHex(CTransaction(), sender.gettransaction(fee_funding_id)["hex"])
+        near_dust_block_tx = FromHex(CTransaction(), receiver.gettransaction(near_dust)["hex"])
+        accept(sender, block(mixed_block.hash, HEIGHT + 4, [near_dust_block_tx, fee_funding]))
+        sync_blocks([sender, receiver])
+        receiver.settxfee(Decimal("0.015"))
+
+        for (pq_address, legacy_address), subtract_fee in zip(fee_cases, (False, True)):
+            coins = receiver.listunspent(1)
+            ordinary = next(coin for coin in coins if coin["address"] == legacy_address)
+            assert_equal(next(coin["amount"] for coin in coins if coin["address"] == pq_address), Decimal("0.02"))
+            assert_equal(ordinary["amount"], Decimal("0.04"))
+            others = [{"txid": coin["txid"], "vout": coin["vout"]} for coin in coins
+                      if coin["address"] not in (pq_address, legacy_address)]
+            assert_equal(receiver.lockunspent(False, others), True)
+            txid = receiver.sendtoaddress(legacy, Decimal("0.02"), "", "", subtract_fee)
+            tx = receiver.gettransaction(txid)
+            inputs = receiver.decoderawtransaction(tx["hex"])["vin"]
+            assert_equal([(i["txid"], i["vout"]) for i in inputs], [(ordinary["txid"], ordinary["vout"])])
+            assert Decimal("0") < -tx["fee"] < Decimal("0.02")
+            assert_equal(receiver.lockunspent(True, others), True)
+        self.log.info("AUD-03 signed sends retry with a lower PQ budget when the first fee is unaffordable")
         self.log.info("Strict PQ standardness, dust, reorg, funding, P2P relay and wallet change passed")
 
 

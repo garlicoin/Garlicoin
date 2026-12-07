@@ -117,6 +117,9 @@ public:
      */
     std::string GetName() const { return strFile; }
 
+    /** Return whether this database handle is a dummy for testing. */
+    bool IsDummy() const { return env == nullptr; }
+
     /** Make sure all changes are flushed to disk.
      */
     void Flush(bool shutdown);
@@ -133,11 +136,6 @@ private:
     CDBEnv *env;
     std::string strFile;
 
-    /** Return whether this database handle is a dummy for testing.
-     * Only to be used at a low level, application should ideally not care
-     * about this.
-     */
-    bool IsDummy() { return env == nullptr; }
 };
 
 

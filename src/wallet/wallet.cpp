@@ -3612,6 +3612,7 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                     return false;
                 }
             }
+            const bool canReselect = !coin_control.HasSelected() || coin_control.fAllowOtherInputs;
 
             AvailableCoins(vAvailableCoins, true, &coin_control);
             if (pqExperiment && !pqAllowed) {
@@ -3661,6 +3662,16 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
             nFeeRet = 0;
             bool pick_new_inputs = true;
             CAmount nValueIn = 0;
+            size_t pqInputs = 0;
+            // Restart with a lower PQ budget while retaining any preset inputs.
+            const auto retryWithFewerPQInputs = [&] {
+                if (!canReselect || pqInputs <= selectedPQ) return false;
+                maxPQInputs = static_cast<int>(pqInputs) - 1;
+                nFeeRet = 0;
+                pick_new_inputs = true;
+                pqInputs = 0;
+                return true;
+            };
             // Start with no fee and loop until there is enough fee
             while (true)
             {
@@ -3673,6 +3684,7 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                 CAmount nValueToSelect = nValue;
                 if (nSubtractFeeFromAmount == 0)
                     nValueToSelect += nFeeRet;
+                bool retryFeeCalculation = false;
                 // vouts to the payees
                 for (const auto& recipient : vecSend)
                 {
@@ -3694,6 +3706,10 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                     {
                         if (recipient.fSubtractFeeFromAmount && nFeeRet > 0)
                         {
+                            if (retryWithFewerPQInputs()) {
+                                retryFeeCalculation = true;
+                                break;
+                            }
                             if (txout.nValue < 0)
                                 strFailReason = _("The transaction amount is too small to pay the fee");
                             else
@@ -3705,6 +3721,7 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                     }
                     txNew.vout.push_back(txout);
                 }
+                if (retryFeeCalculation) continue;
 
                 // Choose coins to use
                 if (pick_new_inputs) {
@@ -3712,14 +3729,15 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                     setCoins.clear();
                     if (!SelectCoins(vAvailableCoins, nValueToSelect, setCoins, nValueIn, &coin_control, maxPQInputs))
                     {
+                        if (nFeeRet > 0 && retryWithFewerPQInputs()) continue;
                         strFailReason = maxPQInputs < initialPQBudget
-                            ? "Insufficient funds within ML-DSA-65 sigop budget"
+                            ? "Insufficient funds within ML-DSA-65 input budget"
                             : _("Insufficient funds");
                         return false;
                     }
                 }
 
-                size_t pqInputs = 0;
+                pqInputs = 0;
                 for (const auto& coin : setCoins) {
                     if (!pqExperiment || !IsMLDSA65Script(coin.txout.scriptPubKey)) continue;
                     ++pqInputs;
@@ -3809,16 +3827,7 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                         STANDARD_SCRIPT_VERIFY_FLAGS | MLDSA65ScriptFlags(params.MLDSA65Mainnet));
                     if (pqSigOpCost > MAX_STANDARD_TX_SIGOPS_COST) {
                         // Legacy inputs and output scripts also consume sigops.
-                        // Retry with a strictly smaller PQ budget, including
-                        // a legacy-only attempt where no PQ inputs are preset.
-                        // Each retry recomputes fees/change from scratch.
-                        if (pqInputs > selectedPQ &&
-                            (!coin_control.HasSelected() || coin_control.fAllowOtherInputs)) {
-                            maxPQInputs = static_cast<int>(pqInputs) - 1;
-                            nFeeRet = 0;
-                            pick_new_inputs = true;
-                            continue;
-                        }
+                        if (retryWithFewerPQInputs()) continue;
                         strFailReason = "Transaction exceeds ML-DSA-65 sigop budget";
                         return false;
                     }
@@ -3837,6 +3846,7 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                 // because we must be at the maximum allowed fee.
                 if (nFeeNeeded < ::minRelayTxFee.GetFee(nBytes))
                 {
+                    if (retryWithFewerPQInputs()) continue;
                     strFailReason = _("Transaction too large for fee policy");
                     return false;
                 }
