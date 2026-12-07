@@ -1019,13 +1019,26 @@ void CWallet::Flush(bool shutdown)
     dbw->Flush(shutdown);
 }
 
+// Keep equivalent-transaction metadata identical in the ordinary import
+// path and the staged outgoing path.
+static void CopyEquivalentTxMetadata(const CWalletTx& source, CWalletTx& dest)
+{
+    if (!source.IsEquivalentTo(dest)) return;
+    dest.mapValue = source.mapValue;
+    dest.vOrderForm = source.vOrderForm;
+    // fTimeReceivedIsTxTime, nTimeReceived, nOrderPos and caches are not copied.
+    dest.nTimeSmart = source.nTimeSmart;
+    dest.fFromMe = source.fFromMe;
+    dest.strFromAccount = source.strFromAccount;
+}
+
 void CWallet::SyncMetaData(std::pair<TxSpends::iterator, TxSpends::iterator> range)
 {
     // We want all the wallet transactions in range to have the same metadata as
     // the oldest (smallest nOrderPos).
     // So: find smallest nOrderPos:
 
-    int nMinOrderPos = std::numeric_limits<int>::max();
+    int64_t nMinOrderPos = std::numeric_limits<int64_t>::max();
     const CWalletTx* copyFrom = nullptr;
     for (TxSpends::iterator it = range.first; it != range.second; ++it) {
         const CWalletTx* wtx = &mapWallet[it->second];
@@ -1044,16 +1057,7 @@ void CWallet::SyncMetaData(std::pair<TxSpends::iterator, TxSpends::iterator> ran
         CWalletTx* copyTo = &mapWallet[hash];
         if (copyFrom == copyTo) continue;
         assert(copyFrom && "Oldest wallet transaction in range assumed to have been found.");
-        if (!copyFrom->IsEquivalentTo(*copyTo)) continue;
-        copyTo->mapValue = copyFrom->mapValue;
-        copyTo->vOrderForm = copyFrom->vOrderForm;
-        // fTimeReceivedIsTxTime not copied on purpose
-        // nTimeReceived not copied on purpose
-        copyTo->nTimeSmart = copyFrom->nTimeSmart;
-        copyTo->fFromMe = copyFrom->fFromMe;
-        copyTo->strFromAccount = copyFrom->strFromAccount;
-        // nOrderPos not copied on purpose
-        // cached members not copied on purpose
+        CopyEquivalentTxMetadata(*copyFrom, *copyTo);
     }
 }
 
@@ -1395,6 +1399,76 @@ bool CWallet::MarkReplaced(const uint256& originalHash, const uint256& newHash)
     return success;
 }
 
+void CWallet::MarkPQWalletTxWriteError(CWalletDB& walletdb)
+{
+    AssertLockHeld(cs_wallet);
+    if (!HasPQKeys()) return;
+    fPQStateError = true;
+    fPQRescanRequired = true;
+    // Preserve pending recovery if the database can still be written.
+    if (fPQStateLoaded) {
+        const std::vector<uint32_t> state{nPQNext[0], nPQNext[1], nPQDerived[0], nPQDerived[1], 1};
+        if (!walletdb.WritePQState(state, {}, Params().GetConsensus().MLDSA65Mainnet))
+            LogPrintf("PQ wallet transaction and recovery marker write failed; restore or rescan from backup\n");
+    }
+}
+
+void CWallet::NotifyWalletTransaction(const uint256& hash, bool inserted)
+{
+    AssertLockHeld(cs_wallet);
+    NotifyTransactionChanged(this, hash, inserted ? CT_NEW : CT_UPDATED);
+    std::string strCmd = gArgs.GetArg("-walletnotify", "");
+    if (!strCmd.empty()) {
+        boost::replace_all(strCmd, "%s", hash.GetHex());
+        boost::thread t(runCommand, strCmd);
+    }
+}
+
+bool CWallet::AddOutgoingToWallet(const CWalletTx& wtxIn)
+{
+    AssertLockHeld(cs_main);
+    AssertLockHeld(cs_wallet);
+    const uint256 hash = wtxIn.GetHash();
+    assert(!mapWallet.count(hash));
+
+    // Stage the complete record without changing mapWallet, wtxOrdered,
+    // mapTxSpends, the order counter, or other transactions' metadata.
+    CWalletTx staged = wtxIn;
+    staged.BindWallet(this);
+    staged.nTimeReceived = GetAdjustedTime();
+    staged.nOrderPos = nOrderPosNext;
+    staged.nTimeSmart = ComputeTimeSmart(staged);
+    // AddToSpends normally synchronizes metadata before WriteTx. Apply
+    // the same rule to this staged record without mutating existing entries.
+    for (const CTxIn& input : staged.tx->vin) {
+        const CWalletTx* oldest = &staged;
+        const auto range = mapTxSpends.equal_range(input.prevout);
+        for (auto it = range.first; it != range.second; ++it) {
+            const CWalletTx& candidate = mapWallet.at(it->second);
+            if (candidate.nOrderPos < oldest->nOrderPos) oldest = &candidate;
+        }
+        if (oldest != &staged) CopyEquivalentTxMetadata(*oldest, staged);
+    }
+
+    CWalletDB walletdb(*dbw);
+    if (!walletdb.WriteOutgoingTx(staged, nOrderPosNext + 1)) {
+        fWalletTxWriteError = true;
+        LogPrintf("Outgoing wallet transaction write failed for %s; reopen wallet before retrying\n", hash.ToString());
+        MarkPQWalletTxWriteError(walletdb);
+        return false;
+    }
+
+    // Only publish the transaction to the in-memory indexes after the
+    // synchronous database transaction has succeeded.
+    CWalletTx& wtx = mapWallet.emplace(hash, std::move(staged)).first->second;
+    ++nOrderPosNext;
+    wtxOrdered.insert(std::make_pair(wtx.nOrderPos, TxPair(&wtx, nullptr)));
+    AddToSpends(hash);
+    wtx.MarkDirty();
+    NotifyWalletTransaction(hash, true);
+    return true;
+}
+
 bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose)
 {
     LOCK(cs_wallet);
@@ -1459,17 +1533,7 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose)
     // Write to disk
     if (fInsertedNew || fUpdated) {
         if (!walletdb.WriteTx(wtx)) {
-            if (HasPQKeys()) {
-                fPQStateError = true;
-                fPQRescanRequired = true;
-                // Preserve pending recovery if the database can still be
-                // written. If not, the operator must restore/rescan.
-                if (fPQStateLoaded) {
-                    const std::vector<uint32_t> state{nPQNext[0], nPQNext[1], nPQDerived[0], nPQDerived[1], 1};
-                    if (!walletdb.WritePQState(state, {}, Params().GetConsensus().MLDSA65Mainnet))
-                        LogPrintf("PQ wallet transaction and recovery marker write failed; restore or rescan from backup\n");
-                }
-            }
+            MarkPQWalletTxWriteError(walletdb);
             return false;
         }
     }
@@ -1477,17 +1541,7 @@ bool CWallet::AddToWallet(const CWalletTx& wtxIn, bool fFlushOnClose)
     // Break debit/credit balance caches:
     wtx.MarkDirty();
 
-    // Notify UI of new or updated transaction
-    NotifyTransactionChanged(this, hash, fInsertedNew ? CT_NEW : CT_UPDATED);
-
-    // notify an external script when a wallet transaction comes in or is updated
-    std::string strCmd = gArgs.GetArg("-walletnotify", "");
-
-    if (!strCmd.empty())
-    {
-        boost::replace_all(strCmd, "%s", wtxIn.GetHash().GetHex());
-        boost::thread t(runCommand, strCmd); // thread runs free
-    }
+    NotifyWalletTransaction(hash, fInsertedNew);
 
     return true;
 }
@@ -3704,21 +3758,28 @@ bool CWallet::CommitTransaction(CWalletTx& wtxNew, CReserveKey& reservekey, CCon
                     return state.Invalid(false, REJECT_NONSTANDARD, "ML-DSA-65 payment requires confirmed activation");
             }
         }
+        if (fWalletTxWriteError)
+            return state.Error("Previous wallet transaction write failed; restart wallet and check transaction history before retrying");
+        if (mapWallet.count(wtxNew.GetHash()))
+            return state.Error("Transaction already exists in wallet");
+
         LogPrintf("CommitTransaction:\n%s", wtxNew.tx->ToString());
         {
-            // Take key pair from key pool so it won't be used again
+            // Keep the reserved change key even on failure. Never reissue
+            // an address from a transaction whose disk outcome is uncertain.
             reservekey.KeepKey();
 
-            // Add tx to wallet, because if it has change it's also ours,
-            // otherwise just for transaction history.
-            AddToWallet(wtxNew);
+            // Do not notify spenders or attempt mempool admission until
+            // the outgoing record and order counter are durably committed.
+            if (!AddOutgoingToWallet(wtxNew))
+                return state.Error("Failed to persist wallet transaction; restart wallet and check transaction history before retrying");
 
-            // Notify that old coins are spent
             for (const CTxIn& txin : wtxNew.tx->vin)
             {
-                CWalletTx &coin = mapWallet[txin.prevout.hash];
-                coin.BindWallet(this);
-                NotifyTransactionChanged(this, coin.GetHash(), CT_UPDATED);
+                auto it = mapWallet.find(txin.prevout.hash);
+                if (it == mapWallet.end()) continue;
+                it->second.MarkDirty();
+                NotifyTransactionChanged(this, it->first, CT_UPDATED);
             }
         }
 

@@ -771,6 +771,12 @@ private:
     bool fPQRescanRequired{false};
     bool fPQRecovering{false};
     bool fPQStateError{false};
+    // An outgoing transaction database write failed. Do not retry sends
+    // against potentially uncertain disk state until the wallet is reopened.
+    bool fWalletTxWriteError{false};
+    bool AddOutgoingToWallet(const CWalletTx& wtxIn);
+    void NotifyWalletTransaction(const uint256& hash, bool inserted);
+    void MarkPQWalletTxWriteError(CWalletDB& walletdb);
     bool DerivePQKey(uint32_t index, uint256& id, mldsa65::Key& key) const;
     bool TopUpPQPool(uint32_t external, uint32_t internal, uint32_t target, bool pending);
     bool PreparePQPoolInternal(uint32_t requested, bool recovery);

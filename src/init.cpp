@@ -1154,6 +1154,13 @@ bool AppInitParameterInteraction()
             return InitError("PQ database fault injection requires opt-in regtest and a valid fault mode.");
     }
 
+    if (gArgs.IsArgSet("-regtestwalletwritefault")) {
+        const auto mode = gArgs.GetArg("-regtestwalletwritefault", std::string(""));
+        if (!chainparams.MineBlocksOnDemand() || chainparams.GetConsensus().MLDSA65Height < 0 ||
+            (mode != "abort-tx" && mode != "abort-commit"))
+            return InitError("Wallet transaction write fault injection requires opt-in regtest and a valid fault mode.");
+    }
+
     if (gArgs.IsArgSet("-vbparams")) {
         // Allow overriding version bits parameters for testing
         if (!chainparams.MineBlocksOnDemand()) {

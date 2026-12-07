@@ -48,6 +48,11 @@ Wallet and RPC
   dust-safe final fee adjustment. Wallet bumpfee does not support
   transactions spending ML-DSA-65 inputs; legacy-funded transactions
   retain fee bump support with activation-aware change dust checks.
+- Outgoing wallet transactions are synchronously persisted together with
+  their transaction-order counter before spending state or relay is updated.
+  A database failure is reported to RPC/GUI, including with walletbroadcast
+  disabled. Restart and inspect transaction history before retrying a failed
+  write; if the wallet has PQ records, explicit recovery may be required.
 - Activation-aware relay, dust and signature validation. Other unknown
   witness versions and lengths remain nonstandard.
 - Back up wallet.dat before upgrading and keep recent encrypted backups.

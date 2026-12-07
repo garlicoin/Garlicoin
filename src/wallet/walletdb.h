@@ -179,6 +179,8 @@ public:
     bool ErasePurpose(const std::string& strAddress);
 
     bool WriteTx(const CWalletTx& wtx);
+    // Persist a new outgoing transaction and its order counter atomically.
+    bool WriteOutgoingTx(const CWalletTx& wtx, int64_t nextOrderPos);
     bool EraseTx(uint256 hash);
 
     bool WriteKey(const CPubKey& vchPubKey, const CPrivKey& vchPrivKey, const CKeyMetadata &keyMeta);

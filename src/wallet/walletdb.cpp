@@ -53,6 +53,23 @@ bool CWalletDB::WriteTx(const CWalletTx& wtx)
     return WriteIC(std::make_pair(std::string("tx"), wtx.GetHash()), wtx);
 }
 
+bool CWalletDB::WriteOutgoingTx(const CWalletTx& wtx, int64_t nextOrderPos)
+{
+    // In-memory dummy wallets used by unit tests have no BDB transaction.
+    if (m_dbw.IsDummy()) return WriteTx(wtx) && WriteOrderPosNext(nextOrderPos);
+    if (!batch.TxnBegin()) return false;
+    const std::string fault = Params().MineBlocksOnDemand() &&
+        Params().GetConsensus().MLDSA65Height >= 0
+        ? gArgs.GetArg("-regtestwalletwritefault", std::string("")) : std::string();
+    if (fault == "abort-tx" || !WriteTx(wtx) ||
+        !WriteOrderPosNext(nextOrderPos) || fault == "abort-commit") {
+        batch.TxnAbort();
+        return false;
+    }
+    // A successful RPC/GUI send must not depend on a later periodic flush.
+    return batch.TxnCommit(DB_TXN_SYNC);
+}
+
 bool CWalletDB::EraseTx(uint256 hash)
 {
     return EraseIC(std::make_pair(std::string("tx"), hash));
