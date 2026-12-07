@@ -737,6 +737,38 @@ BOOST_AUTO_TEST_CASE(pq_recovery_scan_range)
     unrelated.nHeight = 5;
     unrelated.nStatus = BLOCK_HAVE_DATA;
     BOOST_CHECK(!CWallet::PQRecoveryRangeAvailable(tip, &unrelated));
+
+    // The same scan planner used by RecoverPQKeys must select only newly
+    // appended blocks, not replay the activation-era prefix.
+    BOOST_CHECK(CWallet::PQRecoveryStart(tip, 5, false, &blocks[5]) == &blocks[6]);
+    BOOST_CHECK(CWallet::PQRecoveryStart(tip, 5, false, &blocks[6]) == &blocks[7]);
+    BOOST_CHECK(CWallet::PQRecoveryStart(tip, 5, false, tip) == nullptr);
+    BOOST_CHECK(CWallet::PQRecoveryStart(tip, 5, false, &blocks[4]) == nullptr);
+    BOOST_CHECK(CWallet::PQRecoveryStart(tip, 5, true, &blocks[0]) == &blocks[1]);
+    BOOST_CHECK(CWallet::PQRecoveryStart(tip, 5, false, &unrelated) == nullptr);
+    // A replacement chain that diverges after height 5 invalidates an
+    // anchor at height 6, but an anchor at the common ancestor is usable.
+    CBlockIndex fork[2];
+    fork[0].nHeight = 6;
+    fork[0].pprev = &blocks[5];
+    fork[0].nStatus = BLOCK_HAVE_DATA;
+    fork[0].BuildSkip();
+    fork[1].nHeight = 7;
+    fork[1].pprev = &fork[0];
+    fork[1].nStatus = BLOCK_HAVE_DATA;
+    fork[1].BuildSkip();
+    BOOST_CHECK(CWallet::PQRecoveryStart(&fork[1], 5, false, &blocks[6]) == nullptr);
+    BOOST_CHECK(CWallet::PQRecoveryStart(&fork[1], 5, false, &blocks[5]) == &fork[0]);
+    // A completed prefix may have been pruned in the meantime. Only
+    // the still-unscanned suffix needs disk data unless coverage expands.
+    blocks[5].nStatus = 0;
+    BOOST_CHECK(CWallet::PQRecoveryRangeAvailable(tip,
+        CWallet::PQRecoveryStart(tip, 5, false, &blocks[5])));
+    BOOST_CHECK(!CWallet::PQRecoveryRangeAvailable(tip,
+        CWallet::PQRecoveryStart(tip, 5, false)));
+    // Clearing the anchor after pool growth restarts at the original floor.
+    BOOST_CHECK(CWallet::PQRecoveryStart(tip, 5, false, nullptr) == &blocks[5]);
+    BOOST_CHECK(CWallet::PQRecoveryStart(tip, 5, true, nullptr) == &blocks[0]);
 }
 
 BOOST_AUTO_TEST_CASE(pq_database_atomicity_and_structure)

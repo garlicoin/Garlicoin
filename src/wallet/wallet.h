@@ -959,7 +959,9 @@ public:
     bool PreparePQIfInitialized(uint32_t requested = 0);
     bool PreparePQPool(uint32_t requested = 0);
     bool PQNeedsRecovery() const;
-    static CBlockIndex* PQRecoveryStart(CBlockIndex* tip, int activationHeight, bool fullHistory);
+    // Null means no valid unscanned range (including a reorg of the anchor).
+    static CBlockIndex* PQRecoveryStart(CBlockIndex* tip, int activationHeight, bool fullHistory,
+                                       const CBlockIndex* scannedThrough = nullptr);
     static bool PQRecoveryRangeAvailable(const CBlockIndex* tip, const CBlockIndex* start);
     bool RecoverPQKeys(uint32_t requested, bool fullHistory = false);
     bool ValidPQIndex() const;
@@ -1358,6 +1360,9 @@ public:
         if (m_wallet->fScanningWallet) {
             return false;
         }
+        // Reset cancellation before publishing the new reservation.
+        // Multi-pass scans must not clear an abort between passes.
+        m_wallet->fAbortRescan = false;
         m_wallet->fScanningWallet = true;
         m_could_reserve = true;
         return true;
