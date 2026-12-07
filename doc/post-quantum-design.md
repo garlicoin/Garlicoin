@@ -869,3 +869,20 @@ Ordinary wallet operations remain available during recovery;
 PQ issuance/signing wait for successful recovery. Keep current encrypted
 backups; lookahead limits still apply. No new key derivation or consensus
 rules.
+
+## Audit follow-up: chainstate validation on upgrade (AUD-01)
+
+A post-activation UTXO database must have durable evidence of validation
+under the configured ML-DSA-65 rules. A new block-index bit is recorded
+only after successful ConnectBlock, not merely receipt of block data or
+template checks. The index is synced before the UTXO flush. Startup checks
+every post-activation ancestor of the stored best block, or both heads of
+an interrupted flush, before ReplayBlocks can apply UTXO changes without
+script checks. Existing regtest activation binding remains mandatory.
+An older binary can preserve this bit for already verified blocks but
+cannot set it for newly connected blocks; missing evidence fails closed.
+Full-history nodes can explicitly rebuild via -reindex-chainstate; pruned
+history requires -reindex. A fresh database or a tip below activation
+requires no PQ evidence. No consensus rules, activation height or wire
+format change. The per-block bit represents this fixed rule configuration,
+not proof for a future change in the activation schedule or domain.

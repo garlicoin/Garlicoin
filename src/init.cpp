@@ -1543,6 +1543,13 @@ bool AppInitMain()
 
                 // At this point we're either in reindex or we've loaded a useful
                 // block tree into mapBlockIndex!
+                // A chainstate-only rebuild needs every historical block.
+                // Refuse before wiping the UTXO database if pruning has
+                // actually removed block files.
+                if (chainparams.GetConsensus().MLDSA65Height >= 0 &&
+                    fHavePruned && fReindexChainState && !fReset && !fReindex) {
+                    return InitError("Cannot rebuild PQ chainstate from pruned block history. Use -reindex to redownload the blockchain.");
+                }
 
                 pcoinsdbview.reset(new CCoinsViewDB(nCoinDBCache, false, fReset || fReindexChainState));
                 pcoinscatcher.reset(new CCoinsViewErrorCatcher(pcoinsdbview.get()));
@@ -1552,6 +1559,20 @@ bool AppInitMain()
                 if (!pcoinsdbview->Upgrade()) {
                     strLoadError = _("Error upgrading chainstate database");
                     break;
+                }
+
+                // Do not load or replay a post-activation UTXO state produced
+                // by an older client without evidence that its entire PQ
+                // history was validated. A requested rebuild starts empty
+                // and connects blocks through the current validation rules.
+                {
+                    LOCK(cs_main);
+                    std::string pqError;
+                    if (!CheckPQChainstate(chainparams.GetConsensus(), *pcoinsdbview, mapBlockIndex, pqError)) {
+                        return InitError(pqError + (fHavePruned
+                            ? ". Use -reindex to redownload and validate the blockchain."
+                            : ". Restart with -reindex-chainstate to validate the stored blocks, or -reindex to rebuild the block database."));
+                    }
                 }
 
                 // ReplayBlocks is a no-op if we cleared the coinsviewdb with -reindex or -reindex-chainstate

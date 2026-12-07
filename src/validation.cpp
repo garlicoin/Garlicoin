@@ -2144,6 +2144,18 @@ bool CChainState::ConnectBlock(const CBlock& block, CValidationState& state, CBl
     if (!WriteTxIndexDataForBlock(block, state, pindex))
         return false;
 
+    // This is reached only after actual validation (including the completed
+    // script-check queue), never TestBlockValidity's fJustCheck path.
+    // Mark every block at/after the configured height, even if witness is not
+    // yet active: it was checked with the rules appropriate to its ancestry.
+    // FlushStateToDisk syncs the block index before flushing the UTXO view.
+    const int pqHeight = chainparams.GetConsensus().MLDSA65Height;
+    if (pqHeight >= 0 && pindex->nHeight >= pqHeight &&
+        !(pindex->nStatus & BLOCK_OPT_MLDSA65_VALIDATED)) {
+        pindex->nStatus |= BLOCK_OPT_MLDSA65_VALIDATED;
+        setDirtyBlockIndex.insert(pindex);
+    }
+
     assert(pindex->phashBlock);
     // add this block to the view's block chain
     view.SetBestBlock(pindex->GetBlockHash());
@@ -4271,6 +4283,51 @@ bool CChainState::RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& i
     return true;
 }
 
+bool CheckPQChainstate(const Consensus::Params& params, const CCoinsView& view,
+                       const BlockMap& blockIndex, std::string& error)
+{
+    AssertLockHeld(cs_main);
+    error.clear();
+    if (params.MLDSA65Height < 0) return true;
+
+    // A normal database has one best-block hash. During a partial batch
+    // write it has two heads (new and old), and ReplayBlocks applies UTXO
+    // changes without checking scripts. Both histories must be proven first.
+    std::vector<uint256> heads = view.GetHeadBlocks();
+    if (heads.empty()) {
+        heads.push_back(view.GetBestBlock());
+    } else if (heads.size() != 2 || heads[0].IsNull() || !view.GetBestBlock().IsNull()) {
+        error = "Invalid chainstate replay heads";
+        return false;
+    }
+
+    for (const auto& head : heads) {
+        if (head.IsNull()) continue; // Empty DB or first interrupted flush.
+        const auto it = blockIndex.find(head);
+        if (it == blockIndex.end() || !it->second) {
+            error = strprintf("Unknown chainstate head %s", head.ToString());
+            return false;
+        }
+        // Checking only the tip would trust an unvalidated ancestor after
+        // a downgrade or an interrupted old-client flush. Pruning keeps
+        // these index entries, so a proven pruned chain needs no rescan.
+        for (const CBlockIndex* p = it->second;
+             p && p->nHeight >= params.MLDSA65Height; p = p->pprev) {
+            if (!(p->nStatus & BLOCK_OPT_MLDSA65_VALIDATED) ||
+                (p->nStatus & BLOCK_VALID_MASK) < BLOCK_VALID_SCRIPTS) {
+                error = strprintf("Missing ML-DSA-65 validation evidence at height %d (chainstate head %s)",
+                                  p->nHeight, head.ToString());
+                return false;
+            }
+            if (p->nHeight > 0 && (!p->pprev || p->pprev->nHeight != p->nHeight - 1)) {
+                error = "Incomplete chainstate ancestry";
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool CChainState::ReplayBlocks(const CChainParams& params, CCoinsView* view)
 {
     LOCK(cs_main);
@@ -4389,7 +4446,7 @@ bool CChainState::RewindBlockIndex(const CChainParams& params)
             // Reduce validity
             pindexIter->nStatus = std::min<unsigned int>(pindexIter->nStatus & BLOCK_VALID_MASK, BLOCK_VALID_TREE) | (pindexIter->nStatus & ~BLOCK_VALID_MASK);
             // Remove have-data flags.
-            pindexIter->nStatus &= ~(BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO);
+            pindexIter->nStatus &= ~(BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO | BLOCK_OPT_MLDSA65_VALIDATED);
             // Remove storage location.
             pindexIter->nFile = 0;
             pindexIter->nDataPos = 0;

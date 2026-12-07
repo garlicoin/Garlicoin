@@ -175,6 +175,7 @@ jobs:
           src/test/test_garlicoin --run_test=script_tests/mldsa65_regtest_rules
           src/test/test_garlicoin --run_test=script_tests/mldsa65_consensus_api
           src/test/test_garlicoin --run_test=tx_validationcache_tests/mldsa65_cache_flags_and_witness
+          src/test/test_garlicoin --run_test=txvalidation_tests/pq_chainstate_validation_history
           test -f src/.libs/libbitcoinconsensus.so
           # Resolve all relocations before the lengthy regtest run; fail on missing symbols.
           python3 -c 'import ctypes; lib = ctypes.CDLL("./src/.libs/libbitcoinconsensus.so"); assert lib.bitcoinconsensus_version() == 2'
