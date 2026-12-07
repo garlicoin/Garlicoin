@@ -886,3 +886,20 @@ history requires -reindex. A fresh database or a tip below activation
 requires no PQ evidence. No consensus rules, activation height or wire
 format change. The per-block bit represents this fixed rule configuration,
 not proof for a future change in the activation schedule or domain.
+
+## Audit follow-up: outgoing wallet transaction durability (AUD-02)
+
+Outgoing CommitTransaction stages the record and equivalent-transaction
+metadata without publishing the wallet's spend indexes. The BDB transaction
+record and next order position commit together with DB_TXN_SYNC. Only then
+are the wallet indexes, notifications and relay updated. An unsuccessful
+write latches outgoing sends until restart, returns a wallet error and
+does not submit the transaction to the mempool, even with walletbroadcast
+disabled. The existing PQ recovery marker is retained on write errors.
+Reserved change keys remain consumed conservatively. If the result of an
+actual storage failure is uncertain, inspect transaction history after
+restart before retrying; a durable record might already exist. Ordinary
+incoming/block notification handling and consensus are unchanged.
+The strict regtest suite injects outgoing BDB aborts before the record and
+before commit and checks history, UTXOs, mempool and restart with broadcast
+enabled and disabled.

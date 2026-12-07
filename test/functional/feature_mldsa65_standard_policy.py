@@ -159,6 +159,49 @@ class MLDSA65StandardPolicy(BitcoinTestFramework):
         assert_equal(len(receiver.listunspent(1)), 2)
         assert_equal(sender.getrawmempool(), [])
         assert_equal(receiver.getrawmempool(), [])
+        # AUD-02: simulate real BDB transaction aborts before the outgoing
+        # record and after both record/counter writes, with and without
+        # broadcast. Failed sends must not appear in history or spend UTXOs.
+        def wallet_snapshot(node):
+            info = node.getwalletinfo()
+            return (info["balance"], info["txcount"],
+                    sorted((o["txid"], o["vout"], o["amount"]) for o in node.listunspent(1)))
+
+        for node_index, mode, broadcast in ((0, "abort-commit", 1),
+                                             (1, "abort-tx", 1),
+                                             (1, "abort-commit", 0)):
+            node = self.nodes[node_index]
+            snapshot = wallet_snapshot(node)
+            self.restart_node(node_index, node.extra_args +
+                              ["-regtestwalletwritefault=" + mode, "-walletbroadcast=" + str(broadcast)])
+            connect_nodes(sender, 1)
+            if node_index == 1:
+                node.walletpassphrase(passphrase, 600)
+            node.settxfee(Decimal("0.001"))
+            recipient = destination if node_index == 0 else legacy
+            assert_raises_rpc_error(-4, "Failed to persist wallet transaction",
+                                    node.sendtoaddress, recipient, Decimal("0.1"))
+            assert_equal(wallet_snapshot(node), snapshot)
+            assert_equal(sender.getrawmempool(), [])
+            assert_equal(receiver.getrawmempool(), [])
+            if node_index == 1:
+                assert_equal(node.getwalletinfo()["pq_recovery_required"], True)
+            else:
+                assert_raises_rpc_error(-4, "Previous wallet transaction write failed",
+                                        node.sendtoaddress, recipient, Decimal("0.1"))
+            self.restart_node(node_index)
+            connect_nodes(sender, 1)
+            if node_index == 1:
+                node.walletpassphrase(passphrase, 600)
+                assert_equal(node.getwalletinfo()["pq_recovery_required"], True)
+                node.recoverpqkeys(80)
+                assert_equal(node.getwalletinfo()["pq_recovery_required"], False)
+            node.settxfee(Decimal("0.001"))
+            assert_equal(wallet_snapshot(node), snapshot)
+            assert_equal(sender.getrawmempool(), [])
+            assert_equal(receiver.getrawmempool(), [])
+            self.log.info("AUD-02 %s broadcast=%d: wallet state and relay unchanged across restart", mode, broadcast)
+
         # Force selection of the confirmed 5 GRLC PQ output. With a
         # 0.001 GRLC/kB fee rate and a 5000-vbyte sigop-adjusted input,
         # provisional change 0.018 would become 0.013 after fees:
