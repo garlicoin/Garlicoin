@@ -3582,8 +3582,13 @@ bool CWallet::CreateTransaction(const std::vector<CRecipient>& vecSend, CWalletT
                 if (nChangePosInOut != -1 && nSubtractFeeFromAmount == 0) {
                     CAmount additionalFeeNeeded = nFeeNeeded - nFeeRet;
                     std::vector<CTxOut>::iterator change_position = txNew.vout.begin()+nChangePosInOut;
-                    // Only reduce change if remaining amount is still a large enough output.
-                    if (change_position->nValue >= MIN_FINAL_CHANGE + additionalFeeNeeded) {
+                    // PQ change must remain above its actual dust floor after
+                    // the additional fee is deducted. Keep legacy behavior.
+                    const CAmount minFinalChange =
+                        pqExperiment && IsMLDSA65Script(change_position->scriptPubKey)
+                        ? std::max(MIN_FINAL_CHANGE, WalletDustThreshold(*change_position, discard_rate, true))
+                        : MIN_FINAL_CHANGE;
+                    if (change_position->nValue >= minFinalChange + additionalFeeNeeded) {
                         change_position->nValue -= additionalFeeNeeded;
                         nFeeRet += additionalFeeNeeded;
                         break; // Done, able to increase fee from change

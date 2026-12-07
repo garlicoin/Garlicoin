@@ -36,7 +36,10 @@ Wallet and RPC
   Unusual manually constructed pre-activation payments are not covered by
   default recovery and were not protected by PQ consensus before activation;
   recoverpqkeys count true explicitly scans from genesis with full history.
-  Automatic PQ change is used for applicable transactions.
+  Automatic PQ change is used for applicable transactions, including
+  dust-safe final fee adjustment. Wallet bumpfee does not support
+  transactions spending ML-DSA-65 inputs; legacy-funded transactions
+  retain fee bump support with activation-aware change dust checks.
 - Activation-aware relay, dust and signature validation. Other unknown
   witness versions and lengths remain nonstandard.
 - Back up wallet.dat before upgrading and keep recent encrypted backups.
