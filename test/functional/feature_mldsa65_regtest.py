@@ -604,7 +604,16 @@ class MLDSA65Regtest(BitcoinTestFramework):
         backup = os.path.join(self.options.tmpdir, "pq-wallet-backup.dat")
         activated.backupwallet(backup)
 
-        self.restart_node(0)
+        # AUD-07: explicit downgrade is still forbidden; an exact version
+        # limit and the implicit -upgradewallet both reopen the real PQ wallet.
+        self.stop_node(0)
+        reject_start(activated, activated.extra_args + ["-upgradewallet=180702"],
+                     "Cannot downgrade wallet")
+        self.start_node(0, activated.extra_args + ["-upgradewallet=180703"])
+        assert_equal(activated.getwalletinfo()["walletversion"], 180703)
+        self.restart_node(0, activated.extra_args + ["-upgradewallet"])
+        assert_equal(activated.getwalletinfo()["walletversion"], 180703)
+        assert_equal(activated.getwalletinfo()["pq_next_index"], 1)
         assert_equal(activated.getpqaddressinfo(address)["known"], True)
         assert_raises_rpc_error(-13, "walletpassphrase", activated.signpqrawtransaction, raw)
         activated.walletpassphrase(passphrase, 600)

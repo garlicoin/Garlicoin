@@ -187,6 +187,7 @@ jobs:
           src/test/test_garlicoin --run_test=wallet_crypto/pq_seed_authenticated_encryption
           src/test/test_garlicoin --run_test=wallet_crypto/secret_memory_cleanup
           src/test/test_garlicoin --run_test=wallet_tests/pq_database_atomicity_and_structure
+          src/test/test_garlicoin --run_test=wallet_tests/pq_wallet_upgrade_version
           src/test/test_garlicoin --run_test=wallet_tests/pq_recovery_scan_range
           src/test/test_garlicoin --run_test=wallet_tests/pq_bounded_coin_selection
 

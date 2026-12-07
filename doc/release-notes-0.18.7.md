@@ -70,6 +70,10 @@ Wallet and RPC
   backup; skipping recovery may hide funds and reissue earlier addresses.
   Keep recent encrypted wallet.dat backups. PQ recovery requires the wallet
   to remain unlocked; if interrupted, unlock and repeat the command.
+- The implicit `-upgradewallet` option now uses the supported wallet format
+  ceiling on the configured network, including existing PQ wallets. Explicit
+  lower version limits still fail; ordinary wallets are not converted to PQ
+  by this option.
 - PQ recovery derives keys in cancellable batches; `abortrescan` can stop it.
   A partially recovered pool stays pending across restart until a successful
   `recoverpqkeys`. Routine PQ lookahead is capped at 1024 per branch; use
