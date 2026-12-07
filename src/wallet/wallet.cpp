@@ -433,7 +433,7 @@ bool CWallet::SignPQInput(const CTransaction& tx, unsigned int nIn, const CTxOut
     AssertLockHeld(cs_main);
     AssertLockHeld(cs_wallet);
     if (!PQWalletActive() || nIn >= tx.vin.size() || fPQStateError ||
-        fPQRecovering || fPQRescanRequired || !fPQPoolVerified) return false;
+        fPQRecovering || fPQRescanRequired || !fPQStateLoaded || !fPQPoolVerified) return false;
     uint256 id;
     if (!GetMLDSA65Commitment(prevout.scriptPubKey, id)) return false;
     mldsa65::Key key(nullptr, EVP_PKEY_free);
@@ -661,7 +661,7 @@ bool CWallet::VerifyPQPoolForRecovery()
     for (;;) {
         LOCK(cs_wallet);
         if (!fPQRecovering || IsLocked() || fPQStateError || IsAbortingRescan()) return false;
-        if (fPQPoolVerified) return true;
+        if (!fPQStateLoaded || fPQPoolVerified) return true;
         auto it = mapPQChildren.lower_bound(cursor);
         for (uint32_t count = 0; count < PQ_RECOVERY_BATCH && it != mapPQChildren.end(); ++count, ++it) {
             if (IsAbortingRescan()) return false;
