@@ -12,6 +12,10 @@ on:
         description: Optional existing exact-tag validation run ID (reuse instead of dispatch)
         required: false
         type: string
+      pq_run_id:
+        description: Optional existing exact-tag PQ regression run ID (reuse instead of dispatch)
+        required: false
+        type: string
 
 permissions:
   contents: write
@@ -21,7 +25,7 @@ jobs:
   build-and-publish:
     if: github.event_name != 'create' || (github.event.ref_type == 'branch' && startsWith(github.event.ref, 'release/v'))
     runs-on: ubuntu-22.04
-    timeout-minutes: 240
+    timeout-minutes: 300
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.release_tag || github.event_name == 'create' && github.event.ref || github.ref_name }}
     steps:
@@ -87,79 +91,96 @@ jobs:
           echo "ASSET_VERSION=$ASSET_VERSION" >> "$GITHUB_ENV"
           echo "PRERELEASE=$PRERELEASE" >> "$GITHUB_ENV"
 
-      - name: Select or dispatch exact-tag release validation
+      - name: Select or dispatch exact-tag release and PQ validation
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_RUN_ID: ${{ inputs.validation_run_id }}
+          REQUESTED_PQ_RUN_ID: ${{ inputs.pq_run_id }}
         shell: bash
         run: |
           set -euo pipefail
+          # Command substitutions must also fail immediately on API or
+          # identity-check errors, rather than returning a stale run ID.
+          shopt -s inherit_errexit
 
           matching_runs() {
+            local workflow="$1"
             gh run list \
-              --workflow release-validation-ci.yml \
+              --workflow "$workflow" \
               --event workflow_dispatch \
               --limit 100 \
               --json databaseId,headBranch,headSha \
               --jq ".[] | select(.headBranch == \"$RELEASE_TAG\" and .headSha == \"$TARGET_SHA\") | .databaseId"
           }
 
-          if [ -n "$REQUESTED_RUN_ID" ]; then
-            [[ "$REQUESTED_RUN_ID" =~ ^[0-9]+$ ]]
-            RUN_ID="$REQUESTED_RUN_ID"
-          else
-            # Snapshot existing IDs before dispatch; GitHub may briefly return
-            # stale results while the newly dispatched run becomes visible.
-            previous="$(matching_runs)"
-            baseline="$(printf '%s\n' "$previous" | sort -n | tail -n1)"
-            baseline="${baseline:-0}"
-            gh workflow run release-validation-ci.yml --ref "$RELEASE_TAG"
-
-            RUN_ID=""
-            for attempt in $(seq 1 60); do
-              if candidates="$(matching_runs)"; then
-                RUN_ID="$(printf '%s\n' "$candidates" | awk -v baseline="$baseline" '$1 > baseline' | sort -n | tail -n1)"
-                if [ -n "$RUN_ID" ]; then
-                  break
+          select_run() {
+            local workflow="$1" requested="$2" run_id previous baseline candidates attempt run_json
+            if [ -n "$requested" ]; then
+              [[ "$requested" =~ ^[0-9]+$ ]]
+              run_id="$requested"
+            else
+              # Snapshot IDs before dispatch to avoid reusing a stale run.
+              previous="$(matching_runs "$workflow")"
+              baseline="$(printf '%s\n' "$previous" | sort -n | tail -n1)"
+              baseline="${baseline:-0}"
+              gh workflow run "$workflow" --ref "$RELEASE_TAG" >&2
+              run_id=""
+              for attempt in $(seq 1 60); do
+                if candidates="$(matching_runs "$workflow")"; then
+                  run_id="$(printf '%s\n' "$candidates" | awk -v baseline="$baseline" '$1 > baseline' | sort -n | tail -n1)"
+                  if [ -n "$run_id" ]; then break; fi
                 fi
-              fi
-              sleep 5
-            done
-          fi
+                sleep 5
+              done
+            fi
+            test -n "$run_id"
+            run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")"
+            jq -e --arg path ".github/workflows/$workflow" --arg tag "$RELEASE_TAG" \
+              --arg sha "$TARGET_SHA" --arg repo "$GITHUB_REPOSITORY" \
+              '.path == $path and .event == "workflow_dispatch" and .head_branch == $tag and
+               .head_sha == $sha and .head_repository.full_name == $repo' \
+              <<< "$run_json" >/dev/null
+            printf '%s\n' "$run_id"
+          }
 
-          test -n "$RUN_ID"
-          # Apply the same identity checks to dispatched and explicitly reused runs.
-          run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID")"
-          jq -e --arg tag "$RELEASE_TAG" --arg sha "$TARGET_SHA" \
-            '.path == ".github/workflows/release-validation-ci.yml" and .event == "workflow_dispatch" and .head_branch == $tag and .head_sha == $sha' \
-            <<< "$run_json" >/dev/null
-          echo "RELEASE_RUN_ID=$RUN_ID" >> "$GITHUB_ENV"
-          echo "Release validation run: $RUN_ID"
+          # Both workflows are dispatched before waiting for either result.
+          RELEASE_RUN_ID="$(select_run release-validation-ci.yml "$REQUESTED_RUN_ID")"
+          PQ_RUN_ID="$(select_run post-quantum-ci.yml "$REQUESTED_PQ_RUN_ID")"
+          echo "RELEASE_RUN_ID=$RELEASE_RUN_ID" >> "$GITHUB_ENV"
+          echo "PQ_RUN_ID=$PQ_RUN_ID" >> "$GITHUB_ENV"
+          echo "Release validation run: $RELEASE_RUN_ID"
+          echo "PQ regression run: $PQ_RUN_ID"
 
-      - name: Wait for release validation
+      - name: Wait for both exact-tag validations
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
-          errors=0
-          while true; do
-            if run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RELEASE_RUN_ID")"; then
-              errors=0
-              status="$(jq -er '.status' <<< "$run_json")"
-              if [ "$status" = completed ]; then
-                conclusion="$(jq -er '.conclusion' <<< "$run_json")"
-                echo "Release validation conclusion: $conclusion"
-                test "$conclusion" = success
-                break
+          for kind in RELEASE PQ; do
+            id_var="${kind}_RUN_ID"
+            run_id="${!id_var}"
+            errors=0
+            while true; do
+              if run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")"; then
+                errors=0
+                status="$(jq -er '.status' <<< "$run_json")"
+                if [ "$status" = completed ]; then
+                  conclusion="$(jq -er '.conclusion' <<< "$run_json")"
+                  echo "Validation $run_id conclusion: $conclusion"
+                  test "$conclusion" = success
+                  attempt="$(jq -er '.run_attempt | select(type == "number" and . >= 1)' <<< "$run_json")"
+                  echo "${kind}_RUN_ATTEMPT=$attempt" >> "$GITHUB_ENV"
+                  break
+                fi
+                echo "Validation $run_id status: $status"
+              else
+                errors=$((errors + 1))
+                echo "GitHub API request failed ($errors consecutive errors); retrying" >&2
+                test "$errors" -lt 10
               fi
-              echo "Release validation status: $status"
-            else
-              errors=$((errors + 1))
-              echo "GitHub API request failed ($errors consecutive errors); retrying" >&2
-              test "$errors" -lt 10
-            fi
-            sleep 20
+              sleep 20
+            done
           done
 
       - name: Download Linux release artifacts
@@ -252,6 +273,48 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          # Recheck exact identities, conclusions and attempt numbers at the
+          # publication boundary. A rerun during artifact assembly is not
+          # interchangeable with the attempt we selected above.
+          for kind in RELEASE PQ; do
+            id_var="${kind}_RUN_ID"
+            attempt_var="${kind}_RUN_ATTEMPT"
+            run_id="${!id_var}"
+            attempt="${!attempt_var}"
+            if [ "$kind" = RELEASE ]; then
+              workflow=release-validation-ci.yml
+            else
+              workflow=post-quantum-ci.yml
+            fi
+            run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id")"
+            jq -e --arg path ".github/workflows/$workflow" --arg tag "$RELEASE_TAG" \
+              --arg sha "$TARGET_SHA" --arg repo "$GITHUB_REPOSITORY" --argjson attempt "$attempt" \
+              '.path == $path and .event == "workflow_dispatch" and .head_branch == $tag and
+               .head_sha == $sha and .head_repository.full_name == $repo and
+               .run_attempt == $attempt and .status == "completed" and .conclusion == "success"' \
+              <<< "$run_json" >/dev/null
+          done
+
+          # Workflow success alone is insufficient: GitHub can report success
+          # when a required job was skipped. Require every native PQ platform
+          # and the Windows cross-build in the same successful run attempt.
+          jobs_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PQ_RUN_ID/attempts/$PQ_RUN_ATTEMPT/jobs?per_page=100")"
+          jq -e '
+            . as $run |
+            ["ML-DSA-65 / linux-x86_64", "ML-DSA-65 / linux-arm64",
+             "ML-DSA-65 / macos-intel", "ML-DSA-65 / macos-arm64",
+             "ML-DSA-65 / windows-cross-build", "ML-DSA-65 / Windows x86_64 native runtime"] as $required |
+            ($run.total_count == ($run.jobs | length)) and
+            all($required[]; . as $name |
+              any($run.jobs[]; .name == $name and .status == "completed" and .conclusion == "success"))
+          ' <<< "$jobs_json" >/dev/null
+
+          # A mutable release ref must still identify the validated commit.
+          remote_tag="$(git ls-remote --exit-code origin "refs/tags/$RELEASE_TAG" "refs/tags/$RELEASE_TAG^{}")"
+          remote_sha="$(awk -v ref="refs/tags/$RELEASE_TAG" '$2 == ref {base=$1} $2 == ref "^{}" {peeled=$1} END {print (peeled != "" ? peeled : base)}' <<< "$remote_tag")"
+          test "$remote_sha" = "$TARGET_SHA"
+          echo "Publication gates passed for $TARGET_SHA: release=$RELEASE_RUN_ID PQ=$PQ_RUN_ID"
+
           NOTES="doc/release-notes-${VERSION}.md"
 
           if [ "$PRERELEASE" = true ]; then

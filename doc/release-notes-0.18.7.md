@@ -84,7 +84,10 @@ Validation
 The RC series included NIST vectors, mutation and resource-limit tests,
 isolated regtest activation, strict relay/dust policy, mixed-version P2P
 and 0.18.6 wallet migration tests. Final builds require their own successful
-release validation and PQ regression runs. These tests are not independent
-cryptographic or consensus certification.
+release validation and PQ regression runs. The tagged release publisher
+requires both successful workflows for the exact tag and commit, including
+all six PQ jobs (native Apple Silicon and Windows runtime included).
+Skipped, failed, cancelled or incomplete required jobs prevent publication.
+These tests are not independent cryptographic or consensus certification.
 
 Source: https://github.com/garlicoin/Garlicoin

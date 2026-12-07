@@ -919,3 +919,19 @@ exhaustive search over all possible UTXO sets. The standard and consensus
 limits remain unchanged. Unit tests cover the count boundary, eligible
 alternatives and zero/reduced budgets; strict regtest covers a mixed-wallet
 unsigned funding and explicit PQ rejection.
+
+## Audit follow-up: exact-tag release gate (AUD-04)
+
+The tagged publisher dispatches release-validation-ci.yml and
+post-quantum-ci.yml against the release tag before waiting for results.
+Manual reuse accepts validation_run_id and pq_run_id only for a matching
+workflow_dispatch run, same repository, exact tag and commit. Both runs
+must conclude successfully. Immediately before publication, recheck their
+identity, conclusion and attempt numbers, all six mandatory PQ jobs and
+the remote tag's commit. The native macOS ARM64 PQ matrix entry is restored
+using macos-15 and deployment target 11.0; Windows requires the cross-build
+and native runtime jobs. Missing/skipped jobs block publication, even if the
+overall workflow says success. Reuse a complete successful attempt; rerun
+all jobs if a partial rerun does not contain every required PQ job. The
+release branch trigger may create a tag before tests finish, but no release
+assets are published before these gates pass.
