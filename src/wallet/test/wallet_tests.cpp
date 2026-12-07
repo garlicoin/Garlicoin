@@ -261,15 +261,19 @@ BOOST_AUTO_TEST_CASE(coin_selection_tests)
         BOOST_CHECK( testWallet.SelectCoinsMinConf(1 * MIN_CHANGE, 1, 1, 0, vCoins, setCoinsRet, nValueRet));
         BOOST_CHECK_EQUAL(nValueRet, 1 * MIN_CHANGE); // we should get the exact amount
 
-        // run the 'mtgox' test (see http://blockexplorer.com/tx/29a3efd3ef04f9153d47a990bd7b048a4b2d213daaa5fb8ed670fb85f13bdbcf)
-        // they tried to consolidate 10 50k coins into one 500k coin, and ended up with 50k in change
+        // Scaled-down Mt. Gox consolidation regression: twenty 50-GRLC
+        // outputs contain 1000 GRLC. Select exactly ten without change.
         empty_wallet();
         for (int j = 0; j < 20; j++)
             add_coin(50 * COIN);
 
-        BOOST_CHECK( testWallet.SelectCoinsMinConf(500000 * COIN, 1, 1, 0, vCoins, setCoinsRet, nValueRet));
-        BOOST_CHECK_EQUAL(nValueRet, 500000 * COIN); // we should get the exact amount
-        BOOST_CHECK_EQUAL(setCoinsRet.size(), 10U); // in ten coins
+        BOOST_REQUIRE(testWallet.SelectCoinsMinConf(500 * COIN, 1, 1, 0, vCoins, setCoinsRet, nValueRet));
+        BOOST_CHECK_EQUAL(nValueRet, 500 * COIN);
+        BOOST_CHECK_EQUAL(setCoinsRet.size(), 10U);
+        // The original unscaled target exceeds all available funds.
+        BOOST_CHECK(!testWallet.SelectCoinsMinConf(500000 * COIN, 1, 1, 0, vCoins, setCoinsRet, nValueRet));
+        BOOST_CHECK(setCoinsRet.empty());
+        BOOST_CHECK_EQUAL(nValueRet, 0);
 
         // if there's not enough in the smaller coins to make at least 1 * MIN_CHANGE change (0.5+0.6+0.7 < 1.0+1.0),
         // we need to try finding an exact subset anyway
