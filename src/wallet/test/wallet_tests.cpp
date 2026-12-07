@@ -12,6 +12,7 @@
 #include <chain.h>
 #include <consensus/validation.h>
 #include <rpc/server.h>
+#include <script/standard.h>
 #include <test/test_bitcoin.h>
 #include <validation.h>
 #include <wallet/coincontrol.h>
@@ -42,13 +43,14 @@ BOOST_FIXTURE_TEST_SUITE(wallet_tests, WalletTestingSetup)
 static const CWallet testWallet;
 static std::vector<COutput> vCoins;
 
-static void add_coin(const CAmount& nValue, int nAge = 6*24, bool fIsFromMe = false, int nInput=0)
+static void add_coin(const CAmount& nValue, int nAge = 6*24, bool fIsFromMe = false, int nInput=0, bool pq=false)
 {
     static int nextLockTime = 0;
     CMutableTransaction tx;
     tx.nLockTime = nextLockTime++;        // so all transactions get different hashes
     tx.vout.resize(nInput+1);
     tx.vout[nInput].nValue = nValue;
+    if (pq) tx.vout[nInput].scriptPubKey = CScript() << OP_1 << std::vector<unsigned char>(32, 1);
     if (fIsFromMe) {
         // IsFromMe() returns (GetDebit() > 0), and GetDebit() is 0 if vin.empty(),
         // so stop vin being empty, and cache a non-zero Debit to fake out IsFromMe()
@@ -75,6 +77,39 @@ static bool equal_sets(CoinSet a, CoinSet b)
 {
     std::pair<CoinSet::iterator, CoinSet::iterator> ret = mismatch(a.begin(), a.end(), b.begin());
     return ret.first == a.end() && ret.second == b.end();
+}
+
+BOOST_AUTO_TEST_CASE(pq_bounded_coin_selection)
+{
+    LOCK2(cs_main, testWallet.cs_wallet);
+    empty_wallet();
+    CoinSet coins;
+    CAmount value = 0;
+    for (int i = 0; i < 17; ++i) add_coin(COIN, 10, false, 0, true);
+    // Without a budget the existing exact-match path takes all 17.
+    BOOST_REQUIRE(testWallet.SelectCoinsMinConf(17 * COIN, 1, 1, 0, vCoins, coins, value));
+    BOOST_CHECK_EQUAL(coins.size(), 17);
+    BOOST_CHECK(!testWallet.SelectCoinsMinConf(17 * COIN, 1, 1, 0, vCoins, coins, value, 16));
+    // A larger PQ coin makes the same payment feasible within the limit.
+    add_coin(2 * COIN, 10, false, 0, true);
+    BOOST_REQUIRE(testWallet.SelectCoinsMinConf(17 * COIN, 1, 1, 0, vCoins, coins, value, 16));
+    BOOST_CHECK_EQUAL(coins.size(), 16);
+    BOOST_CHECK_EQUAL(value, 17 * COIN);
+    // An ineligible larger coin must not displace a confirmed one.
+    add_coin(100 * COIN, 0, false, 0, true);
+    BOOST_REQUIRE(testWallet.SelectCoinsMinConf(17 * COIN, 1, 1, 0, vCoins, coins, value, 16));
+    BOOST_CHECK_EQUAL(value, 17 * COIN);
+    // A zero budget still permits legacy funding, even if a PQ exact
+    // match exists. A reduced budget permits a mixed alternative.
+    add_coin(20 * COIN, 10);
+    BOOST_REQUIRE(testWallet.SelectCoinsMinConf(17 * COIN, 1, 1, 0, vCoins, coins, value, 0));
+    BOOST_CHECK_EQUAL(coins.size(), 1);
+    BOOST_CHECK_EQUAL(value, 20 * COIN);
+    BOOST_CHECK(!IsMLDSA65Script(coins.begin()->txout.scriptPubKey));
+    BOOST_REQUIRE(testWallet.SelectCoinsMinConf(21 * COIN, 1, 1, 0, vCoins, coins, value, 1));
+    BOOST_CHECK_EQUAL(coins.size(), 2);
+    BOOST_CHECK_EQUAL(value, 22 * COIN);
+    empty_wallet();
 }
 
 BOOST_AUTO_TEST_CASE(coin_selection_tests)
