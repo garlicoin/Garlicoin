@@ -957,3 +957,29 @@ workspace allocation once, checks INTERNAL_ERROR, and verifies recovery and a
 normal negative verdict. This exercises an actual backend allocation failure,
 not the node's post-verification regtest simulation. Native CI results and
 additional cryptographic-operation fault coverage remain release review gates.
+
+
+## AUD-06 — bounded, cancellable PQ recovery
+
+Explicit recoverpqkeys still accepts up to 100000 lookahead children per
+branch. It persists a pending v2 state before extending a fresh or existing
+pool. Derivation takes only the wallet lock for a single child, never cs_main;
+private key material is released before the wallet lock is released. Each
+ordinary batch contains at most 128 children in total, rechecks activation,
+unlock, cancellation, derived bounds and authenticated records under the
+normal lock order, preserves any live cursor advances, and synchronously
+commits child records and pending state. Old experimental v1 migration needs
+one atomic initial conversion of its original indices; its derivation also
+releases the wallet lock per child. A cancelled legacy migration still
+requires explicit recovery. A restart can reuse committed children but must
+rescan history. Pending clears only after full coverage and a successful
+active-chain scan; no PQ issuance/signing while recovery is running.
+
+Routine PQ lookahead from -keypool/keypoolrefill is capped at 1024 per branch
+(the ordinary EC keypool is unchanged). Large PQ extension uses recoverpqkeys
+instead; existing larger pools are never truncated. Batch commits add fsync
+cost; total recovery latency is not necessarily lower. Historical range
+checks, wallet history and mempool processing can still take locks; this is
+not a claim of a hard real-time latency bound. Functional regression includes
+concurrent RPC, cancellation after a durable batch, restart and successful
+recovery; real timings on slow hardware remain to be measured.

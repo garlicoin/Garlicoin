@@ -3,6 +3,7 @@
 # Distributed under the MIT software license, see COPYING.
 """Opt-in block and mempool research: never use the public fixture key for real funds."""
 import copy
+from concurrent.futures import ThreadPoolExecutor
 import ctypes
 from decimal import Decimal
 import hashlib
@@ -20,7 +21,7 @@ from test_framework.messages import COIN, CBlockHeader, CTxInWitness, hash256, s
 from test_framework.script import CScript, OP_1, OP_TRUE
 from test_framework.segwit_addr import CHARSET, bech32_hrp_expand, bech32_polymod, convertbits
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error, connect_nodes, sync_blocks, wait_until
+from test_framework.util import assert_equal, assert_raises_rpc_error, connect_nodes, get_rpc_proxy, sync_blocks, wait_until
 
 DOMAIN = b"Garlicoin/PQ/ML-DSA-65/regtest/v1"
 HEIGHT = 105
@@ -727,6 +728,53 @@ class MLDSA65Regtest(BitcoinTestFramework):
         activated.walletpassphrase(passphrase, 600)
         assert_equal(activated.getwalletinfo()["pq_keypoolsize"], 0)
         assert_equal(activated.getpqaddressinfo(address)["known"], False)
+
+        # AUD-06: use an isolated RPC connection to interrupt large recovery
+        # after at least one durable batch, before the whole pool is ready.
+        # Check responsiveness without a hardware-specific latency threshold.
+        recovery_rpc = get_rpc_proxy(activated.url, activated.index, timeout=300)
+        large_target = 20000
+        start_time = time.monotonic()
+        def partial_pool():
+            info = activated.getwalletinfo()
+            derived = info["pq_next_external"] + info["pq_keypoolsize"]
+            return info["pq_recovery_required"] and 0 < derived < large_target
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            job = executor.submit(recovery_rpc.recoverpqkeys, large_target)
+            wait_until(partial_pool, timeout=60)
+            assert activated.getblockcount() >= HEIGHT
+            assert_equal(activated.abortrescan(), True)
+            try:
+                job.result(timeout=60)
+                raise AssertionError("interrupted PQ recovery unexpectedly succeeded")
+            except JSONRPCException as exc:
+                assert_equal(exc.error["code"], -4)
+        self.log.info("AUD-06 large recovery interrupted after %.3fs", time.monotonic() - start_time)
+        interrupted = activated.getwalletinfo()
+        assert_equal(interrupted["pq_recovery_required"], True)
+        derived = interrupted["pq_next_external"] + interrupted["pq_keypoolsize"]
+        assert 0 < derived < large_target
+        assert_raises_rpc_error(-4, "Failed to persist", activated.getnewaddress, "", "mldsa65")
+        self.restart_node(0)
+        reopened = activated.getwalletinfo()
+        assert_equal(reopened["pq_recovery_required"], True)
+        assert_equal(reopened["pq_next_external"] + reopened["pq_keypoolsize"], derived)
+        activated.walletpassphrase(passphrase, 600)
+        resumed = time.monotonic()
+        activated.recoverpqkeys(2048)
+        self.log.info("AUD-06 resumed recovery completed in %.3fs", time.monotonic() - resumed)
+        assert_equal(activated.getwalletinfo()["pq_recovery_required"], False)
+        assert activated.getwalletinfo()["pq_keypoolsize"] >= 2048
+        assert_equal(activated.getpqaddressinfo(address)["known"], True)
+        assert_equal(activated.getbalance(), expected_balance)
+
+        # Restore the same disposable backup again so the original recovery
+        # and later single-key persistence fault scenarios retain their sizes.
+        self.stop_node(0)
+        shutil.copyfile(early_backup, wallet_path)
+        self.start_node(0)
+        activated.walletpassphrase(passphrase, 600)
+        assert_equal(activated.getwalletinfo()["pq_keypoolsize"], 0)
         with open(debug_log, "r", encoding="utf-8", errors="replace") as log:
             log.seek(0, os.SEEK_END)
             log_offset = log.tell()

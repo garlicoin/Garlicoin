@@ -180,7 +180,7 @@ static UniValue recoverpqkeys(const JSONRPCRequest& request)
     CWallet* const wallet = GetWalletForJSONRPCRequest(request);
     if (!EnsureWalletIsAvailable(wallet, request.fHelp)) return NullUniValue;
     if (request.fHelp || request.params.size() < 1 || request.params.size() > 2)
-        throw std::runtime_error("recoverpqkeys count ( full_history )\nRequires confirmed activation and an encrypted, unlocked wallet. Explicitly restore PQ keys and scan history (lookahead count per branch, maximum 100000). Always scans from PQ activation by default, even with an initialized pool. Set full_history=true to explicitly scan from genesis for unusual manually constructed pre-activation payments (not protected by PQ rules before activation). This requires all blocks and forces a rescan even if the pool is already initialized. Normal wallet unlock and issuance never scan blocks. After restoring ANY older encrypted wallet backup, run recoverpqkeys before issuing or spending PQ funds; the wallet cannot always detect an old backup. Keep recent backups. Old random keys require their original backup.");
+        throw std::runtime_error("recoverpqkeys count ( full_history )\nRequires confirmed activation and an encrypted, unlocked wallet. Explicitly restore PQ keys and scan history (lookahead count per branch, maximum 100000). Derivation is saved in cancellable batches; abortrescan can stop recovery, and a pending wallet requires a successful recovery before PQ issuance or spending. Always scans from PQ activation by default, even with an initialized pool. Set full_history=true to explicitly scan from genesis for unusual manually constructed pre-activation payments (not protected by PQ rules before activation). This requires all blocks and forces a rescan even if the pool is already initialized. Normal wallet unlock and issuance never scan blocks. After restoring ANY older encrypted wallet backup, run recoverpqkeys before issuing or spending PQ funds; the wallet cannot always detect an old backup. Keep recent backups. Old random keys require their original backup.");
     const int64_t count = request.params[0].get_int64();
     uint32_t before;
     {
@@ -192,7 +192,7 @@ static UniValue recoverpqkeys(const JSONRPCRequest& request)
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Invalid PQ lookahead size");
     const bool fullHistory = !request.params[1].isNull() && request.params[1].get_bool();
     if (!wallet->RecoverPQKeys(static_cast<uint32_t>(count), fullHistory))
-        throw JSONRPCError(RPC_WALLET_ERROR, "PQ recovery failed; required block history and a working crypto backend are required");
+        throw JSONRPCError(RPC_WALLET_ERROR, "PQ recovery failed or was interrupted; an unlocked wallet, required block history and a working crypto backend are required. Retry recoverpqkeys.");
     LOCK(wallet->cs_wallet);
     UniValue out(UniValue::VOBJ);
     out.pushKV("next_index", static_cast<int64_t>(wallet->GetPQNextIndex()));
@@ -2411,7 +2411,7 @@ UniValue keypoolrefill(const JSONRPCRequest& request)
     if (request.fHelp || request.params.size() > 1)
         throw std::runtime_error(
             "keypoolrefill ( newsize )\n"
-            "\nFills the keypool."
+            "\nFills the ordinary keypool; automatic PQ lookahead is capped at 1024 per branch. Use recoverpqkeys for larger PQ lookahead."
             + HelpRequiringPassphrase(pwallet) + "\n"
             "\nArguments\n"
             "1. newsize     (numeric, optional, default=100) The new keypool size\n"
