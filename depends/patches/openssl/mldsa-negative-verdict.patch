@@ -1,0 +1,33 @@
+--- a/crypto/ml_dsa/ml_dsa_sign.c
++++ b/crypto/ml_dsa/ml_dsa_sign.c
+@@ -10,3 +10,4 @@
+-#include <openssl/core_dispatch.h>
+-#include <openssl/core_names.h>
+-#include <openssl/params.h>
++#include <openssl/core_dispatch.h>
++#include <openssl/core_names.h>
++#include <openssl/err.h>
++#include <openssl/params.h>
+@@ -255,3 +256,10 @@
+-    if (!ossl_ml_dsa_sig_decode(&sig, sig_enc, sig_enc_len, pub->params)
+-        || !matrix_expand_A(md_ctx, pub->shake128_md, pub->rho, &a_ntt))
+-        goto err;
++    /* Garlicoin AUD-05: this decoder is allocation-free and rejects only
++     * malformed signature encodings. Mark an actual negative verdict, not
++     * failures of allocation, hashing or any other backend operation.
++     * ERR_LIB_USER/0x4d65 is the private Garlicoin verification contract. */
++    if (!ossl_ml_dsa_sig_decode(&sig, sig_enc, sig_enc_len, pub->params)) {
++        ERR_raise(ERR_LIB_USER, 0x4d65);
++        goto err;
++    }
++    if (!matrix_expand_A(md_ctx, pub->shake128_md, pub->rho, &a_ntt))
++        goto err;
+@@ -296,3 +304,5 @@
+-    ret = (z_max < (uint32_t)(params->gamma1 - params->beta))
+-        && memcmp(c_tilde, sig.c_tilde, c_tilde_len) == 0;
+-err:
++    ret = (z_max < (uint32_t)(params->gamma1 - params->beta))
++        && memcmp(c_tilde, sig.c_tilde, c_tilde_len) == 0;
++    if (!ret)
++        ERR_raise(ERR_LIB_USER, 0x4d65);
++err:

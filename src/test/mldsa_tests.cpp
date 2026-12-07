@@ -448,8 +448,81 @@ static int RegtestFixture(const std::string& command, const char* message)
     return 0;
 }
 
+// Run in a fresh process: OpenSSL memory hooks must be installed before
+// its first allocation. No test hooks are linked into the node.
+static bool fault_armed = false;
+static bool fault_hit = false;
+static std::size_t largest_allocation = 0;
+static std::size_t fail_size = 0;
+
+static bool AllocationFails(std::size_t size)
+{
+    if (!fault_armed) return false;
+    if (size > largest_allocation) largest_allocation = size;
+    if (fail_size && size == fail_size && !fault_hit) {
+        fault_hit = true;
+        return true;
+    }
+    return false;
+}
+
+static void* FaultMalloc(std::size_t size, const char*, int)
+{
+    return AllocationFails(size) ? nullptr : std::malloc(size);
+}
+
+static void* FaultRealloc(void* ptr, std::size_t size, const char*, int)
+{
+    return AllocationFails(size) ? nullptr : std::realloc(ptr, size);
+}
+
+static void FaultFree(void* ptr, const char*, int)
+{
+    std::free(ptr);
+}
+
+static void BackendAllocationFault()
+{
+    Require(CRYPTO_set_mem_functions(FaultMalloc, FaultRealloc, FaultFree) == 1,
+            "install isolated allocation hooks before OpenSSL initialization");
+    Key key = Generate();
+    PublicKey pub{};
+    Signature sig{};
+    Bytes msg(32, 7);
+    Require(bool(key) && ExportPublic(key, pub) &&
+            Sign(key, Data(msg), msg.size(), sig), "allocation fault fixture");
+    auto verify = [&]() {
+        return VerifyDetailed(pub.data(), pub.size(), Data(msg), msg.size(),
+                              sig.data(), sig.size());
+    };
+    Require(verify() == VerifyResult::VALID, "warm verification");
+    fault_armed = true;
+    const auto baseline = verify();
+    fault_armed = false;
+    Require(baseline == VerifyResult::VALID, "baseline verification");
+    // OpenSSL 3.5.10 ml_dsa_verify_internal allocates the temporary
+    // polynomial workspace in a single large allocation (ML-DSA-65).
+    const std::size_t workspace = 6 * 128 + 1024 * (1 + 2 * 6 + 5 + 6 * 5 + 6 + 5);
+    Require(largest_allocation == workspace, "observed pinned provider workspace allocation");
+    fail_size = workspace;
+    fault_armed = true;
+    const auto failed = verify();
+    fault_armed = false;
+    Require(fault_hit, "real provider allocation was failed");
+    Require(failed == VerifyResult::INTERNAL_ERROR, "provider allocation failure is not a negative verdict");
+    Require(verify() == VerifyResult::VALID, "verification recovers after failure");
+    sig[0] ^= 1;
+    Require(verify() == VerifyResult::INVALID, "ordinary negative verdict remains invalid");
+    Require(VerificationSelfTest(), "provider contract self-test after failure");
+    std::cout << "PASS: actual provider allocation fault and recovery\n";
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 2 && std::string(argv[1]) == "--backend-faults") {
+        BackendAllocationFault();
+        return 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--stress") {
         MutationStress();
         return 0;
