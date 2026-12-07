@@ -69,13 +69,26 @@ static feebumper::Result PreconditionChecks(const CWallet* wallet, const CWallet
     return feebumper::Result::OK;
 }
 
+// Shared by the GUI eligibility check and the RPC creation path.
+static bool SpendsPQInputs(const CWallet* wallet, const CTransaction& tx)
+{
+    AssertLockHeld(wallet->cs_wallet);
+    for (const auto& input : tx.vin) {
+        const auto* prev = wallet->GetWalletTx(input.prevout.hash);
+        if (prev && input.prevout.n < prev->tx->vout.size() &&
+            IsMLDSA65Script(prev->tx->vout[input.prevout.n].scriptPubKey)) return true;
+    }
+    return false;
+}
+
 namespace feebumper {
 
 bool TransactionCanBeBumped(CWallet* wallet, const uint256& txid)
 {
     LOCK2(cs_main, wallet->cs_wallet);
     const CWalletTx* wtx = wallet->GetWalletTx(txid);
-    return wtx && SignalsOptInRBF(*wtx->tx) && !wtx->mapValue.count("replaced_by_txid");
+    return wtx && !SpendsPQInputs(wallet, *wtx->tx) &&
+           SignalsOptInRBF(*wtx->tx) && !wtx->mapValue.count("replaced_by_txid");
 }
 
 Result CreateTransaction(const CWallet* wallet, const uint256& txid, const CCoinControl& coin_control, CAmount total_fee, std::vector<std::string>& errors,
@@ -95,13 +108,9 @@ Result CreateTransaction(const CWallet* wallet, const uint256& txid, const CCoin
             return Result::WALLET_ERROR;
         }
     }
-    for (const auto& input : wtx.tx->vin) {
-        const auto* prev = wallet->GetWalletTx(input.prevout.hash);
-        if (prev && input.prevout.n < prev->tx->vout.size() &&
-            IsMLDSA65Script(prev->tx->vout[input.prevout.n].scriptPubKey)) {
-            errors.push_back("Experimental PQ fee bump is not yet supported");
-            return Result::WALLET_ERROR;
-        }
+    if (SpendsPQInputs(wallet, *wtx.tx)) {
+        errors.push_back("bumpfee is not supported for transactions spending ML-DSA-65 inputs");
+        return Result::WALLET_ERROR;
     }
 
     Result result = PreconditionChecks(wallet, wtx, errors);
@@ -230,7 +239,9 @@ Result CreateTransaction(const CWallet* wallet, const uint256& txid, const CCoin
 
     // If the output would become dust, discard it (converting the dust to fee)
     poutput->nValue -= nDelta;
-    if (poutput->nValue <= GetDustThreshold(*poutput, ::dustRelayFee)) {
+    // A legacy-funded transaction can still have explicit PQ change.
+    if (poutput->nValue <= GetDustThreshold(*poutput, ::dustRelayFee,
+            IsMLDSA65PaymentActive(chainActive.Tip(), Params().GetConsensus()))) {
         LogPrint(BCLog::RPC, "Bumping fee and discarding dust output\n");
         new_fee += poutput->nValue;
         mtx.vout.erase(mtx.vout.begin() + nOutput);

@@ -3412,6 +3412,7 @@ UniValue bumpfee(const JSONRPCRequest& request)
             "bumpfee \"txid\" ( options ) \n"
             "\nBumps the fee of an opt-in-RBF transaction T, replacing it with a new transaction B.\n"
             "An opt-in RBF transaction with the given txid must be in the wallet.\n"
+            "Transactions spending ML-DSA-65 inputs are not supported by bumpfee.\n"
             "The command will pay the additional fee by decreasing (or perhaps removing) its change output.\n"
             "If the change output is not big enough to cover the increased fee, the command will currently fail\n"
             "instead of adding new inputs to compensate. (A future implementation could improve this.)\n"

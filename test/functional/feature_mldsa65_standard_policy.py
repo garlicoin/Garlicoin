@@ -148,6 +148,9 @@ class MLDSA65StandardPolicy(BitcoinTestFramework):
         assert all(o["scriptPubKey"]["hex"].startswith("5120") and
                    len(o["scriptPubKey"]["hex"]) == 68 for o in decoded["vout"])
         wait_until(lambda: spend_id in sender.getrawmempool(), timeout=60)
+        assert_raises_rpc_error(-4, "bumpfee is not supported for transactions spending ML-DSA-65 inputs",
+                                receiver.bumpfee, spend_id)
+        assert spend_id in receiver.getrawmempool()
         spend = FromHex(CTransaction(), spend_hex)
         c = block(b.hash, HEIGHT + 2, [spend])
         accept(sender, c)
@@ -156,6 +159,29 @@ class MLDSA65StandardPolicy(BitcoinTestFramework):
         assert_equal(len(receiver.listunspent(1)), 2)
         assert_equal(sender.getrawmempool(), [])
         assert_equal(receiver.getrawmempool(), [])
+        # Force selection of the confirmed 5 GRLC PQ output. With a
+        # 0.001 GRLC/kB fee rate and a 5000-vbyte sigop-adjusted input,
+        # provisional change 0.018 would become 0.013 after fees:
+        # above legacy MIN_FINAL_CHANGE, but below PQ dust 0.015129.
+        # The wallet must discard that change, not create a rejected tx.
+        coins = receiver.listunspent(1)
+        selected = next(o for o in coins if o["address"] == payee)
+        assert_equal(selected["amount"], Decimal("5"))
+        others = [{"txid": o["txid"], "vout": o["vout"]} for o in coins
+                  if (o["txid"], o["vout"]) != (selected["txid"], selected["vout"])]
+        assert others
+        assert_equal(receiver.lockunspent(False, others), True)
+        near_dust = receiver.sendtoaddress(legacy, Decimal("4.982"))
+        near_dust_tx = receiver.decoderawtransaction(receiver.gettransaction(near_dust)["hex"])
+        assert_equal(len(near_dust_tx["vin"]), 1)
+        assert_equal(near_dust_tx["vin"][0]["txid"], selected["txid"])
+        assert_equal(near_dust_tx["vin"][0]["vout"], selected["vout"])
+        assert_equal(len(near_dust_tx["vout"]), 1)
+        assert_equal(near_dust_tx["vout"][0]["value"], Decimal("4.982"))
+        assert_equal(receiver.gettransaction(near_dust)["fee"], Decimal("-0.018"))
+        wait_until(lambda: near_dust in sender.getrawmempool(), timeout=60)
+        assert_equal(receiver.lockunspent(True, others), True)
+        self.log.info("PQ near-dust change safely discarded; unsupported wallet bumpfee rejected")
         self.log.info("Strict PQ standardness, dust, reorg, funding, P2P relay and wallet change passed")
 
 
