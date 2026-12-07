@@ -3,7 +3,7 @@ $(package)_version=3.5.10
 $(package)_download_path=https://www.openssl.org/source
 $(package)_file_name=$(package)-$($(package)_version).tar.gz
 $(package)_sha256_hash=809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03
-$(package)_patches=build-info-prefix.patch
+$(package)_patches=build-info-prefix.patch mldsa-negative-verdict.patch
 
 define $(package)_set_vars
 $(package)_config_env=CC="$($(package)_cc)" CXX="$($(package)_cxx)" AR="$($(package)_ar)" RANLIB="$($(package)_ranlib)" SOURCE_DATE_EPOCH=1
@@ -32,7 +32,8 @@ $(package)_config_opts_i686_mingw32=mingw
 endef
 
 define $(package)_preprocess_cmds
-  patch -p1 -i $($(package)_patch_dir)/build-info-prefix.patch
+  patch -p1 -i $($(package)_patch_dir)/build-info-prefix.patch && \
+  patch -p1 -i $($(package)_patch_dir)/mldsa-negative-verdict.patch
 endef
 
 define $(package)_config_cmds

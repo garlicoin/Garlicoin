@@ -148,6 +148,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          pq-bin/mldsa-tests --backend-faults
           pq-bin/mldsa-tests --stress
           pq-bin/mldsa-tests --benchmark | tee pq-bin/benchmark.csv
 
@@ -279,6 +280,8 @@ jobs:
         run: |
           if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw 'Expected native Windows x86_64' }
           & .\pq-runtime\pq-bin\mldsa-tests.exe .\pq-runtime\pq-fixtures\keygen.txt .\pq-runtime\pq-fixtures\siggen.txt .\pq-runtime\pq-fixtures\sigver.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\pq-runtime\pq-bin\mldsa-tests.exe --backend-faults
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & .\pq-runtime\pq-bin\mldsa-tests.exe --stress
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

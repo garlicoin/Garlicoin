@@ -3,7 +3,6 @@
 #include "crypto/mldsa.h"
 #include "crypto/mldsa_kat.h"
 #include <openssl/err.h>
-#include <openssl/evperr.h>
 
 #include <openssl/core_names.h>
 #include <openssl/crypto.h>
@@ -149,22 +148,22 @@ VerifyResult VerifyDetailed(const unsigned char* pub, std::size_t pub_len,
     }
     ERR_clear_error();
     const int result = EVP_DigestVerify(ctx.get(), sig, sig_len, msg, len);
-    // In OpenSSL 3.5.9 the ML-DSA provider returns 0 for both an invalid
-    // signature and some internal errors. EVP_DigestVerify supplies the
-    // generic PROVIDER_SIGNATURE_FAILURE if the provider recorded no
-    // error. A specific error (e.g. allocation or SHAKE failure) is not
-    // a consensus verdict. Silent backend failures remain a review concern.
-    bool generic = false, specific = false;
+    // The pinned, patched OpenSSL provider marks only definitive negative
+    // ML-DSA verification verdicts. Generic EVP errors (or no error at all)
+    // are not proof that the signature is invalid. An unpatched provider
+    // fails VerificationSelfTest rather than silently changing consensus.
+    constexpr int INVALID_SIGNATURE_REASON = 0x4d65;
+    bool invalid = false, unexpected = false;
     for (unsigned long err; (err = ERR_get_error()) != 0;) {
-        if (ERR_GET_LIB(err) == ERR_LIB_EVP &&
-            ERR_GET_REASON(err) == EVP_R_PROVIDER_SIGNATURE_FAILURE)
-            generic = true;
+        if (ERR_GET_LIB(err) == ERR_LIB_USER &&
+            ERR_GET_REASON(err) == INVALID_SIGNATURE_REASON)
+            invalid = true;
         else
-            specific = true;
+            unexpected = true;
     }
-    if (specific) return VerifyResult::INTERNAL_ERROR;
-    if (result == 1) return VerifyResult::VALID;
-    if (result == 0 && generic) return VerifyResult::INVALID;
+    if (unexpected) return VerifyResult::INTERNAL_ERROR;
+    if (result == 1 && !invalid) return VerifyResult::VALID;
+    if (result == 0 && invalid) return VerifyResult::INVALID;
     return VerifyResult::INTERNAL_ERROR;
 }
 

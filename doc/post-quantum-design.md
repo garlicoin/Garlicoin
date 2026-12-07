@@ -935,3 +935,25 @@ overall workflow says success. Reuse a complete successful attempt; rerun
 all jobs if a partial rerun does not contain every required PQ job. The
 release branch trigger may create a tag before tests finish, but no release
 assets are published before these gates pass.
+
+
+## AUD-05 — explicit negative verification verdicts (release audit)
+
+The pinned OpenSSL 3.5.10 depends build applies
+`mldsa-negative-verdict.patch`. The allocation-free signature decoder and
+final mathematical verification comparison explicitly mark a negative verdict
+with the project-private ERR_LIB_USER reason 0x4d65. Other provider failures
+are never inferred to mean an invalid signature from a generic EVP failure.
+The wrapper requires the explicit marker and no unexpected errors for INVALID;
+unmarked failures are INTERNAL_ERROR, even if the error queue is empty.
+Unpatched system OpenSSL is not a supported PQ consensus backend; the startup
+known-answer self-test must reject it. Build with the project's pinned depends.
+This changes the error-reporting contract, not the signature format, cryptographic
+algorithm, address encoding, or activation height.
+
+The isolated native test executable's --backend-faults mode installs OpenSSL
+allocation hooks in a fresh process, fails the actual provider polynomial
+workspace allocation once, checks INTERNAL_ERROR, and verifies recovery and a
+normal negative verdict. This exercises an actual backend allocation failure,
+not the node's post-verification regtest simulation. Native CI results and
+additional cryptographic-operation fault coverage remain release review gates.
