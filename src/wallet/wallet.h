@@ -779,7 +779,11 @@ private:
     void MarkPQWalletTxWriteError(CWalletDB& walletdb);
     bool DerivePQKey(uint32_t index, uint256& id, mldsa65::Key& key) const;
     bool TopUpPQPool(uint32_t external, uint32_t internal, uint32_t target, bool pending);
-    bool PreparePQPoolInternal(uint32_t requested, bool recovery);
+    bool CommitPQPoolState(const uint32_t next[2], const uint32_t ends[2],
+                           const std::vector<PQChildRecord>& children, bool pending);
+    bool VerifyPQPoolForRecovery();
+    bool RecoverPQPool(uint32_t target);
+    bool PreparePQPoolInternal(uint32_t requested);
     void TrackPQOutputs(const CTransaction& tx);
     std::unique_ptr<CWalletDBWrapper> dbw;
 

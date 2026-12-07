@@ -91,3 +91,9 @@ Skipped, failed, cancelled or incomplete required jobs prevent publication.
 These tests are not independent cryptographic or consensus certification.
 
 Source: https://github.com/garlicoin/Garlicoin
+
+- PQ recovery derives keys in cancellable batches; `abortrescan` can stop it.
+  A partially recovered pool stays pending across restart until a successful
+  `recoverpqkeys`. Routine PQ lookahead is capped at 1024 per branch; use
+  explicit `recoverpqkeys` for larger lookahead (up to 100000 per branch).
+  The ordinary keypool and existing larger PQ pools are not reduced.
