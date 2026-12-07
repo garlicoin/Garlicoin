@@ -30,6 +30,9 @@ Wallet and RPC
   If required blocks are missing, recovery fails. While recovery is pending,
   PQ issuance and spending are blocked; ordinary wallet operations remain
   available. Recovery releases chain/wallet locks between individual blocks.
+  New blocks extend the scan rather than restarting it; expanding lookahead
+  repeats the selected history. A reorg invalidating the scanned endpoint
+  or cancellation requires retry.
   Unusual manually constructed pre-activation payments are not covered by
   default recovery and were not protected by PQ consensus before activation;
   recoverpqkeys count true explicitly scans from genesis with full history.

@@ -705,10 +705,17 @@ bool CWallet::PreparePQPoolInternal(uint32_t requested, bool recovery)
     return TopUpPQPool(nPQNext[0], nPQNext[1], target, recovery);
 }
 
-CBlockIndex* CWallet::PQRecoveryStart(CBlockIndex* tip, int activationHeight, bool fullHistory)
+CBlockIndex* CWallet::PQRecoveryStart(CBlockIndex* tip, int activationHeight, bool fullHistory,
+                                    const CBlockIndex* scannedThrough)
 {
     if (!tip || activationHeight < 0 || tip->nHeight < activationHeight) return nullptr;
-    return tip->GetAncestor(fullHistory ? 0 : activationHeight);
+    const int first = fullHistory ? 0 : activationHeight;
+    if (!scannedThrough) return tip->GetAncestor(first);
+    // Only resume after a verified ancestor of this tip. A reorg requires
+    // an explicit retry; never silently skip the replacement blocks.
+    if (scannedThrough->nHeight < first || scannedThrough->nHeight >= tip->nHeight ||
+        tip->GetAncestor(scannedThrough->nHeight) != scannedThrough) return nullptr;
+    return tip->GetAncestor(scannedThrough->nHeight + 1);
 }
 
 bool CWallet::PQRecoveryRangeAvailable(const CBlockIndex* tip, const CBlockIndex* start)
@@ -758,17 +765,19 @@ bool CWallet::RecoverPQKeys(uint32_t requested, bool fullHistory)
         if (!PreparePQPoolInternal(requested, true)) return false;
     }
 
-    // Repeat if discovery expands the lookahead or the tip changes. A
-    // reorg invalidating a scan endpoint requires retry rather than success.
+    // Retain the completed endpoint while the derived key coverage is
+    // unchanged. Normal chain growth needs only a scan of the new suffix.
+    // Expanded lookahead may reveal older outputs, so reset the anchor then.
+    const CBlockIndex* scannedThrough = nullptr;
     for (;;) {
         CBlockIndex* start;
         CBlockIndex* tip;
         uint32_t before[2];
         {
             LOCK2(cs_main, cs_wallet);
-            if (!PQWalletActive() || IsLocked() || fPQStateError) return false;
+            if (!PQWalletActive() || IsLocked() || fPQStateError || IsAbortingRescan()) return false;
             tip = chainActive.Tip();
-            start = PQRecoveryStart(tip, Params().GetConsensus().MLDSA65Height, fullHistory);
+            start = PQRecoveryStart(tip, Params().GetConsensus().MLDSA65Height, fullHistory, scannedThrough);
             if (!PQRecoveryRangeAvailable(tip, start)) return false;
             before[0] = nPQDerived[0]; before[1] = nPQDerived[1];
             LogPrintf("ML-DSA-65 recovery scan: blocks %d through %d (full history: %d)\n",
@@ -781,8 +790,14 @@ bool CWallet::RecoverPQKeys(uint32_t requested, bool fullHistory)
                 !chainActive.Contains(start) || !chainActive.Contains(tip)) return false;
             for (const auto& entry : mempool.infoAll()) TransactionAddedToMempool(entry.tx);
             if (fPQStateError || !TopUpPQPool(nPQNext[0], nPQNext[1], target, true)) return false;
-            if (before[0] != nPQDerived[0] || before[1] != nPQDerived[1] ||
-                tip != chainActive.Tip()) continue;
+            if (before[0] != nPQDerived[0] || before[1] != nPQDerived[1]) {
+                scannedThrough = nullptr;
+                continue;
+            }
+            if (tip != chainActive.Tip()) {
+                scannedThrough = tip;
+                continue;
+            }
             MarkDirty();
             return TopUpPQPool(nPQNext[0], nPQNext[1], target, false);
         }
@@ -2154,7 +2169,8 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, CBlock
     CBlockIndex* ret = nullptr;
     bool reachedStop = false;
     {
-        fAbortRescan = false;
+        // Cancellation is reset once by the rescan reservation, not on
+        // every pass. A request between PQ recovery passes stays effective.
         ShowProgress(_("Rescanning..."), 0); // show rescan progress in GUI as dialog or on splashscreen, if -rescan on startup
         CBlockIndex* tip = nullptr;
         double dProgressStart;
@@ -2184,9 +2200,10 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, CBlock
             CBlock block;
             if (ReadBlockFromDisk(block, pindex, Params().GetConsensus())) {
                 LOCK2(cs_main, cs_wallet);
-                if (pindex && !chainActive.Contains(pindex)) {
-                    // Abort scan if current block is no longer active, to prevent
-                    // marking transactions as coming from the wrong block.
+                if (!chainActive.Contains(pindex) ||
+                    (pindexStop && !chainActive.Contains(pindexStop))) {
+                    // Abort if the current block or fixed endpoint has left
+                    // the active chain; never mix histories in a bounded scan.
                     ret = pindex;
                     break;
                 }
@@ -2207,6 +2224,11 @@ CBlockIndex* CWallet::ScanForWalletTransactions(CBlockIndex* pindexStart, CBlock
             }
             {
                 LOCK(cs_main);
+                if (!chainActive.Contains(pindex) ||
+                    (pindexStop && !chainActive.Contains(pindexStop))) {
+                    ret = pindex;
+                    break;
+                }
                 pindex = chainActive.Next(pindex);
                 if (tip != chainActive.Tip()) {
                     tip = chainActive.Tip();

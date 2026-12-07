@@ -860,7 +860,12 @@ includes genesis. The command always scans, even with an initialized pool.
 Explicit recovery reserves the wallet rescan, persists pending state before
 scanning, releases outer chain/wallet locks during the disk scan, and checks
 for interruption, reorg, lock timeout and pool expansion before clearing the
-pending state. Ordinary wallet operations remain available during recovery;
+pending state. If only the tip advances, retain the completed endpoint and
+scan just the appended blocks. Expanding the lookahead resets the endpoint
+to scan the full selected range. A reorg of the scanned anchor or a bounded
+endpoint aborts recovery with pending state retained; rerun the command.
+Cancellation remains set across all passes until a new scan is reserved.
+Ordinary wallet operations remain available during recovery;
 PQ issuance/signing wait for successful recovery. Keep current encrypted
 backups; lookahead limits still apply. No new key derivation or consensus
 rules.
