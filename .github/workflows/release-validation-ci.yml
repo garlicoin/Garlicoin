@@ -111,6 +111,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-linux-x86_64
+          overwrite: true
           path: artifacts/
           if-no-files-found: error
 
@@ -228,6 +229,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-linux-arm64
+          overwrite: true
           path: artifacts/
           if-no-files-found: error
 
@@ -316,6 +318,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-windows-x86_64
+          overwrite: true
           path: artifacts/
           if-no-files-found: error
 
@@ -469,6 +472,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-macos-x86_64
+          overwrite: true
           path: artifacts/
           if-no-files-found: error
 
@@ -650,7 +654,25 @@ jobs:
           mount="$RUNNER_TEMP/arm64-dmg"
           mkdir -p "$mount"
           hdiutil attach -readonly -nobrowse -mountpoint "$mount" "artifacts/garlicoin-${VERSION}-osx-arm64.dmg"
-          trap 'hdiutil detach "$mount"' EXIT
+          # Allow transient open handles to disappear without masking test failures.
+          cleanup_dmg() {
+            local status=$? attempt
+            trap - EXIT
+            for attempt in 1 2 3 4 5; do
+              if hdiutil detach "$mount"; then
+                exit "$status"
+              fi
+              if [ "$attempt" -lt 5 ]; then
+                sleep 5
+              fi
+            done
+            echo "DMG detach failed after five attempts: $mount" >&2
+            if [ "$status" -ne 0 ]; then
+              exit "$status"
+            fi
+            exit 1
+          }
+          trap cleanup_dmg EXIT
           cmp "$appbin" "$mount/$appbin"
           codesign --verify --deep --strict "$mount/Garlicoin-Qt.app"
           test "$(lipo -archs "$mount/$appbin")" = arm64
@@ -676,6 +698,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-macos-arm64
+          overwrite: true
           path: artifacts/
           if-no-files-found: error
 
@@ -713,6 +736,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: release-macos-arm64-diagnostics
+          overwrite: true
           path: |
             config.log
             src/test-suite.log
@@ -759,7 +783,8 @@ jobs:
         with:
           name: wallet-intel-fixture
           path: fixture/
-          retention-days: 1
+          # Retain unfunded, isolated regtest fixtures for failed-job retries.
+          retention-days: 3
           overwrite: true
           if-no-files-found: error
 
@@ -797,7 +822,8 @@ jobs:
         with:
           name: wallet-arm64-fixture
           path: fixture/
-          retention-days: 1
+          # Retain unfunded, isolated regtest fixtures for failed-job retries.
+          retention-days: 3
           overwrite: true
           if-no-files-found: error
 
@@ -830,24 +856,3 @@ jobs:
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n wallet-arm64-fixture -D fixture
       - name: Read ARM64-written wallet back on Intel
         run: python3 contrib/macdeploy/wallet-architecture-roundtrip.py verify --bin-dir runtime/bin --fixture fixture
-
-  wallet-fixture-cleanup:
-    name: Delete throwaway wallet fixtures
-    needs: [wallet-intel-create, wallet-arm64-update, wallet-intel-readback]
-    if: always()
-    runs-on: ubuntu-22.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-    steps:
-      - name: Remove only this run's generated wallet fixtures
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" --paginate \
-            --jq '.artifacts[] | select(.name == "wallet-intel-fixture" or .name == "wallet-arm64-fixture") | .id' > fixture-ids
-          while read -r id; do
-            gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
-          done < fixture-ids
