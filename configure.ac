@@ -1023,6 +1023,45 @@ else
   fi
 fi
 
+dnl ML-DSA is compiled even when mainnet activation is disabled.
+dnl Check the selected OpenSSL headers and library before starting the build.
+mldsa_save_CPPFLAGS="$CPPFLAGS"
+mldsa_save_LIBS="$LIBS"
+CPPFLAGS="$SSL_CFLAGS $CRYPTO_CFLAGS $CPPFLAGS -I$srcdir/src"
+LIBS="$SSL_LIBS $CRYPTO_LIBS $LIBS"
+AC_MSG_CHECKING([for OpenSSL 3.5 or later headers])
+AC_COMPILE_IFELSE([AC_LANG_PROGRAM([[
+#include <openssl/opensslv.h>
+#if OPENSSL_VERSION_NUMBER < 0x30500000L
+#error OpenSSL 3.5 or later is required
+#endif
+]], [[]])],
+  [AC_MSG_RESULT([yes])],
+  [AC_MSG_RESULT([no])
+   AC_MSG_ERROR([Garlicoin Core requires OpenSSL 3.5 or later, even with PQ inactive. Use the pinned depends system.])])
+
+dnl Reuse the production implementation and its known-answer test instead
+dnl of duplicating the private negative-verdict contract here.
+AC_MSG_CHECKING([whether the ML-DSA-65 implementation links against OpenSSL])
+AC_LINK_IFELSE([AC_LANG_PROGRAM([[
+#include "crypto/mldsa.cpp"
+]], [[return mldsa65::VerificationSelfTest() ? 0 : 1;]])],
+  [AC_MSG_RESULT([yes])],
+  [AC_MSG_RESULT([no])
+   AC_MSG_ERROR([Cannot compile/link ML-DSA-65 against the selected OpenSSL headers and library. Use the pinned depends system; see config.log.])])
+
+AC_MSG_CHECKING([for the ML-DSA-65 OpenSSL negative-verdict contract])
+AC_RUN_IFELSE([AC_LANG_PROGRAM([[
+#include "crypto/mldsa.cpp"
+]], [[return mldsa65::VerificationSelfTest() ? 0 : 1;]])],
+  [AC_MSG_RESULT([yes])],
+  [AC_MSG_RESULT([no])
+   AC_MSG_ERROR([ML-DSA-65 verification self-test failed. OpenSSL must support the Garlicoin negative-verdict patch (depends/patches/openssl/mldsa-negative-verdict.patch). Use the pinned depends system; see config.log.])],
+  [AC_MSG_RESULT([not run (cross-compiling)])
+   AC_MSG_WARN([The target OpenSSL negative-verdict contract has not been verified by configure. Use the pinned depends system and run the ML-DSA tests on the target before deployment.])])
+CPPFLAGS="$mldsa_save_CPPFLAGS"
+LIBS="$mldsa_save_LIBS"
+
 save_CXXFLAGS="${CXXFLAGS}"
 CXXFLAGS="${CXXFLAGS} ${CRYPTO_CFLAGS} ${SSL_CFLAGS}"
 AC_CHECK_DECLS([EVP_MD_CTX_new],,,[AC_INCLUDES_DEFAULT

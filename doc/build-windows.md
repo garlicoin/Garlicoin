@@ -3,6 +3,8 @@ Windows x86_64 build notes
 
 This document describes the maintained 64-bit Windows cross-build used by Garlicoin Core CI and release validation.
 
+OpenSSL 3.5 or later with the Garlicoin ML-DSA-65 negative-verdict patch is required even when PQ is inactive. Use the pinned `depends` build. See [dependencies.md](dependencies.md) for native and cross-build verification requirements.
+
 Validated target
 ----------------
 
