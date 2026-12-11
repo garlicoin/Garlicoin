@@ -3,6 +3,8 @@ macOS BUILD NOTES
 
 This document describes the two native macOS build paths for the maintained Garlicoin Core 0.18.x line. Intel and Apple Silicon are built separately; the project does not currently publish a Universal2 binary.
 
+OpenSSL 3.5 or later with the Garlicoin ML-DSA-65 negative-verdict patch is required even when PQ is inactive. Use the pinned `depends` build. See [dependencies.md](dependencies.md) for native and cross-build verification requirements.
+
 Validated CI baseline
 ---------------------
 

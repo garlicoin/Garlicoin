@@ -3,6 +3,8 @@ Unix build notes
 
 These notes cover the maintained Unix/Linux build path for Garlicoin Core. For reproducible maintenance work, prefer the repository's `depends` system over manually assembling old or mismatched system libraries.
 
+OpenSSL 3.5 or later with the Garlicoin ML-DSA-65 negative-verdict patch is required even when PQ is inactive. Use the pinned `depends` build. See [dependencies.md](dependencies.md) for native and cross-build verification requirements.
+
 Basic build
 -----------
 

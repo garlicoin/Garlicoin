@@ -34,6 +34,8 @@ Compatibility notes
 - Berkeley DB 4.8 is intentionally retained for compatibility with existing Garlicoin wallet databases.
 - Qt 5.15.19 is the maintained Qt 5 GUI baseline for this fork.
 - OpenSSL 3.5.10 replaces the historical OpenSSL 1.0.1k dependency in maintained builds.
+- OpenSSL 3.5 or later is required even with PQ activation disabled. The library must implement the Garlicoin ML-DSA-65 negative-verdict contract (see `depends/patches/openssl/mldsa-negative-verdict.patch`). Stock OpenSSL 3.5 alone is not sufficient. The pinned `depends` build supplies both the version and the patch.
+- `configure` checks the selected OpenSSL headers and links the production ML-DSA implementation. Native builds also run its known-answer verification self-test. Cross-builds cannot run this target executable during configuration; use the pinned dependencies and run the ML-DSA tests on the target before deployment. The existing activation-gated node startup self-test remains in place.
 - Dependency modernization must not be assumed to permit consensus, network, address-format, or wallet-format changes.
 - A successful build against an arbitrary system library version does not make that version part of the supported release baseline.
 
