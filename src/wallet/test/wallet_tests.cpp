@@ -799,6 +799,13 @@ BOOST_AUTO_TEST_CASE(pq_retired_wallet_formats_rejected)
         CWallet wallet;
         CWalletDB db(dbw, "r+");
         BOOST_CHECK(db.LoadWallet(&wallet) == DB_TOO_NEW);
+        std::vector<uint256> hashes;
+        std::vector<CWalletTx> txs;
+        BOOST_CHECK(db.FindWalletTx(hashes, txs) == DB_TOO_NEW);
+        CDataStream key(SER_DISK, CLIENT_VERSION), value(SER_DISK, CLIENT_VERSION);
+        key << std::string("minversion");
+        value << version;
+        BOOST_CHECK(CWalletDB::RecoverKeysOnlyFilter(&wallet, key, value));
     }
     BOOST_CHECK(IsPQWalletFeatureForNetwork(180703, false));
     BOOST_CHECK(!IsPQWalletFeatureForNetwork(180703, true));
@@ -812,18 +819,45 @@ BOOST_AUTO_TEST_CASE(pq_retired_wallet_formats_rejected)
         {
             CDB raw(dbw, "cr+");
             BOOST_REQUIRE(raw.Write(std::string("minversion"), int(FEATURE_NO_DEFAULT_KEY)));
-            BOOST_REQUIRE(raw.Write(type, std::vector<unsigned char>(60, 1)));
+            if (type == "pqkey65v1")
+                BOOST_REQUIRE(raw.Write(std::make_pair(type, uint256S("01")), std::vector<unsigned char>(60, 1)));
+            else if (type == "pqnext65v1")
+                BOOST_REQUIRE(raw.Write(type, uint32_t{1}));
+            else
+                BOOST_REQUIRE(raw.Write(type, std::vector<uint256>{uint256S("01")}));
         }
         CWallet wallet;
         {
             CWalletDB db(dbw, "r+");
             BOOST_CHECK(db.LoadWallet(&wallet) == DB_CORRUPT);
+            std::vector<uint256> hashes;
+            std::vector<CWalletTx> txs;
+            BOOST_CHECK(db.FindWalletTx(hashes, txs) == DB_CORRUPT);
         }
         {
             CDB raw(dbw, "r+");
-            std::vector<unsigned char> record;
-            BOOST_REQUIRE(raw.Read(type, record));
-            BOOST_CHECK(record == std::vector<unsigned char>(60, 1));
+            CDataStream key(SER_DISK, CLIENT_VERSION), value(SER_DISK, CLIENT_VERSION);
+            if (type == "pqkey65v1") {
+                std::vector<unsigned char> record;
+                const auto dbKey = std::make_pair(type, uint256S("01"));
+                BOOST_REQUIRE(raw.Read(dbKey, record));
+                BOOST_CHECK(record == std::vector<unsigned char>(60, 1));
+                key << dbKey;
+                value << record;
+            } else if (type == "pqnext65v1") {
+                uint32_t counter = 0;
+                BOOST_REQUIRE(raw.Read(type, counter));
+                BOOST_CHECK_EQUAL(counter, 1);
+                key << type;
+                value << counter;
+            } else {
+                std::vector<uint256> pool;
+                BOOST_REQUIRE(raw.Read(type, pool));
+                BOOST_CHECK(pool == std::vector<uint256>{uint256S("01")});
+                key << type;
+                value << pool;
+            }
+            BOOST_CHECK(CWalletDB::RecoverKeysOnlyFilter(&wallet, key, value));
         }
     }
 }
