@@ -13,7 +13,7 @@ The public C interface is defined in:
 API version
 -----------
 
-`bitcoinconsensus_version()` returns the API version. The current header defines `BITCOINCONSENSUS_API_VER` as `1`.
+`bitcoinconsensus_version()` returns the API version. The current header defines `BITCOINCONSENSUS_API_VER` as `2` in 0.18.7. The existing verification function signatures and legacy `VERIFY_ALL` mask are unchanged. Consumers requiring exactly API version 1 may need updating.
 
 Script verification
 -------------------
@@ -38,12 +38,15 @@ The current public header defines flags for:
 - CHECKLOCKTIMEVERIFY;
 - CHECKSEQUENCEVERIFY;
 - witness validation;
-- the combined `VERIFY_ALL` set.
+- the combined legacy `VERIFY_ALL` set (pre-PQ semantics);
+- experimental `VERIFY_MLDSA65` and `VERIFY_MLDSA65_MAINNET` flags and the corresponding combined `VERIFY_ALL_MLDSA65` and `VERIFY_ALL_MLDSA65_MAINNET` masks.
+
+ML-DSA-65 requires P2SH, witness verification and the amount-aware entry point. The MAINNET flag selects the distinct signature domain and requires MLDSA65. These flags do not activate network rules. Callers must supply the actual previous-output script and amount and select flags from the chain's activation state. Mainnet and testnet PQ rules are disabled in 0.18.7.
 
 Errors
 ------
 
-The error enum distinguishes successful parameter handling from transaction-index, transaction-size, deserialization, missing-amount, and invalid-flag errors.
+The error enum distinguishes successful parameter handling from transaction-index, transaction-size, deserialization, missing-amount, invalid-flag, internal backend and invalid-argument errors. A return value of zero can indicate an invalid script or an API/backend error; inspect the error output to distinguish them. Input-script verification is not full transaction or block validation.
 
 Source of truth
 ---------------

@@ -95,7 +95,7 @@ Current maintenance baseline
 Maintained release builds currently use:
 
 - Qt 5.15.19;
-- OpenSSL 3.5.9;
+- OpenSSL 3.5.10;
 - Berkeley DB 4.8.30 for wallet compatibility.
 
 The full dependency set and exact recipes are under `depends/packages/`. See [dependencies.md](dependencies.md).

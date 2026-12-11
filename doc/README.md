@@ -5,7 +5,7 @@ This directory contains documentation relevant to the maintained Garlicoin Core 
 
 The repository source, `depends` recipes, chain parameters, and GitHub Actions workflows are the source of truth when a document and the implementation disagree. The currently validated release platforms are Linux x86_64, native Linux ARM64, Windows x86_64 (MinGW), native macOS Intel x86_64, and native macOS Apple Silicon ARM64.
 
-The current stable release is Garlicoin Core 0.18.6, with native Linux ARM64 packaging and focused reindex/P2P hardening. The preceding 0.18.5 release remains available as historical reference.
+The current stable release is [Garlicoin Core 0.18.7](https://github.com/garlicoin/Garlicoin/releases/tag/v0.18.7), published on 11 December 2026. It includes OpenSSL 3.5.10, wallet durability fixes and experimental ML-DSA-65 support for explicitly activated regtest only. Mainnet and testnet PQ activation remain disabled; no activation height is scheduled. The preceding 0.18.6 and 0.18.5 releases remain historical references.
 
 Building
 --------
@@ -23,6 +23,7 @@ Development
 - [Release process](release-process.md)
 - [Unauthenticated REST interface](REST-interface.md)
 - [Shared libraries](shared-libraries.md)
+- [Post-quantum design and activation limits](post-quantum-design.md)
 - [DNS seed policy](dnsseed-policy.md)
 - [Benchmarking](benchmarking.md)
 - [Fuzz testing](fuzzing.md)
@@ -39,6 +40,7 @@ Operation and integration
 Release notes
 -------------
 
+- [Garlicoin Core 0.18.7](release-notes-0.18.7.md)
 - [Garlicoin Core 0.18.6](release-notes-0.18.6.md)
 - [Garlicoin Core 0.18.5](release-notes-0.18.5.md)
 - [Garlicoin Core 0.18.4](release-notes-0.18.4.md)

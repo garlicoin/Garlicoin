@@ -11,7 +11,7 @@ The dependencies most important to the current 0.18.x maintenance line are:
 | Dependency | Pinned version | Purpose |
 | --- | ---: | --- |
 | Qt | 5.15.19 | GUI toolkit |
-| OpenSSL | 3.5.9 | Cryptographic/TLS support |
+| OpenSSL | 3.5.10 | Cryptographic/TLS support |
 | Berkeley DB | 4.8.30.NC | Existing wallet compatibility |
 
 The exact package set is assembled by `depends/packages/packages.mk`. Individual versions, source URLs, hashes, patches, and platform-specific configuration live in the corresponding package recipes, for example:
@@ -33,7 +33,7 @@ Compatibility notes
 
 - Berkeley DB 4.8 is intentionally retained for compatibility with existing Garlicoin wallet databases.
 - Qt 5.15.19 is the maintained Qt 5 GUI baseline for this fork.
-- OpenSSL 3.5.9 replaces the historical OpenSSL 1.0.1k dependency in maintained builds.
+- OpenSSL 3.5.10 replaces the historical OpenSSL 1.0.1k dependency in maintained builds.
 - Dependency modernization must not be assumed to permit consensus, network, address-format, or wallet-format changes.
 - A successful build against an arbitrary system library version does not make that version part of the supported release baseline.
 
