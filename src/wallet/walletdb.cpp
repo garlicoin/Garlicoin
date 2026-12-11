@@ -294,6 +294,22 @@ public:
     }
 };
 
+// Retired records must never be treated as unknown, noncritical metadata.
+static bool IsObsoletePQRecord(const std::string& type)
+{
+    return type == "pqkey65v1" || type == "pqnext65v1" || type == "pqpool65v1";
+}
+
+static bool WalletVersionSupported(int version)
+{
+    const auto& consensus = Params().GetConsensus();
+    if (IsPQWalletFeature(version)) {
+        return consensus.MLDSA65Height >= 0 &&
+            IsPQWalletFeatureForNetwork(version, consensus.MLDSA65Mainnet);
+    }
+    return version <= CLIENT_VERSION;
+}
+
 bool
 ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
              CWalletScanState &wss, std::string& strType, std::string& strErr)
@@ -497,34 +513,10 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
                 return false;
             }
         }
-        else if (strType == "pqpool65v1")
+        else if (IsObsoletePQRecord(strType))
         {
-            std::vector<uint256> pool;
-            ssValue >> pool;
-            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQPool(pool)) {
-                strErr = "Error reading deterministic PQ wallet public pool";
-                return false;
-            }
-        }
-        else if (strType == "pqnext65v1")
-        {
-            uint32_t next;
-            ssValue >> next;
-            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQNextIndex(next)) {
-                strErr = "Error reading deterministic PQ wallet counter";
-                return false;
-            }
-        }
-        else if (strType == "pqkey65v1")
-        {
-            uint256 id;
-            std::vector<unsigned char> record;
-            ssKey >> id;
-            ssValue >> record;
-            if (!ssKey.empty() || !ssValue.empty() || !pwallet->LoadPQKey(id, record)) {
-                strErr = "Error reading encrypted PQ wallet key";
-                return false;
-            }
+            strErr = "Unsupported experimental PQ wallet record; use an older compatible regtest build to recover funds";
+            return false;
         }
         else if (strType == "keymeta")
         {
@@ -618,7 +610,7 @@ ReadKeyValue(CWallet* pwallet, CDataStream& ssKey, CDataStream& ssValue,
 bool CWalletDB::IsKeyType(const std::string& strType)
 {
     return (strType== "key" || strType == "wkey" ||
-            strType == "mkey" || strType == "ckey" || strType == "pqkey65v1" || strType == "pqnext65v1" || strType == "pqpool65v1" ||
+            strType == "mkey" || strType == "ckey" || IsObsoletePQRecord(strType) ||
             strType == "pqstate65v2" || strType == "pqchild65v2");
 }
 
@@ -633,10 +625,11 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         int nMinVersion = 0;
         if (batch.Read((std::string)"minversion", nMinVersion))
         {
-            if (nMinVersion > CLIENT_VERSION &&
-                !(IsPQWalletFeatureForNetwork(nMinVersion, Params().GetConsensus().MLDSA65Mainnet) &&
-                  Params().GetConsensus().MLDSA65Height >= 0))
+            if (!WalletVersionSupported(nMinVersion)) {
+                if (IsObsoletePQWalletFeature(nMinVersion))
+                    LogPrintf("Unsupported experimental PQ wallet version %d; use an older compatible regtest build to recover funds\n", nMinVersion);
                 return DB_TOO_NEW;
+            }
             pwallet->LoadMinVersion(nMinVersion);
         }
 
@@ -744,9 +737,7 @@ DBErrors CWalletDB::FindWalletTx(std::vector<uint256>& vTxHash, std::vector<CWal
         int nMinVersion = 0;
         if (batch.Read((std::string)"minversion", nMinVersion))
         {
-            if (nMinVersion > CLIENT_VERSION &&
-                !(IsPQWalletFeatureForNetwork(nMinVersion, Params().GetConsensus().MLDSA65Mainnet) &&
-                  Params().GetConsensus().MLDSA65Height >= 0))
+            if (!WalletVersionSupported(nMinVersion))
                 return DB_TOO_NEW;
         }
 
@@ -774,6 +765,10 @@ DBErrors CWalletDB::FindWalletTx(std::vector<uint256>& vTxHash, std::vector<CWal
 
             std::string strType;
             ssKey >> strType;
+            if (IsObsoletePQRecord(strType)) {
+                pcursor->close();
+                return DB_CORRUPT;
+            }
             if (strType == "tx") {
                 uint256 hash;
                 ssKey >> hash;
@@ -914,11 +909,12 @@ bool CWalletDB::RecoverKeysOnlyFilter(void *callbackData, CDataStream ssKey, CDa
         try {
             int version;
             ssValue >> version;
-            return version == FEATURE_PQ_EXPERIMENT || version == FEATURE_PQ_DETERMINISTIC ||
-                   version == FEATURE_PQ_AUTORECOVERY || version == FEATURE_PQ_HD_POOL ||
-                   version == FEATURE_PQ_MAINNET_HD_POOL;
+            return IsPQWalletFeature(version);
         } catch (...) { return false; }
     }
+    // Preserve retired records verbatim during salvage, even when the
+    // normal loader refuses them. Never silently discard old PQ keys.
+    if (IsObsoletePQRecord(strType)) return true;
     if (!IsKeyType(strType) && strType != "hdchain")
         return false;
     if (!fReadOK)

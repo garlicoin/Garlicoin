@@ -785,6 +785,49 @@ BOOST_AUTO_TEST_CASE(pq_wallet_upgrade_version)
     BOOST_CHECK_EQUAL(ordinaryWallet.GetVersion(), static_cast<int>(FEATURE_NO_DEFAULT_KEY));
 }
 
+BOOST_AUTO_TEST_CASE(pq_retired_wallet_formats_rejected)
+{
+    for (int version = 180700; version <= 180702; ++version) {
+        BOOST_CHECK(IsObsoletePQWalletFeature(version));
+        BOOST_CHECK(!IsPQWalletFeatureForNetwork(version, false));
+        BOOST_CHECK(!IsPQWalletFeatureForNetwork(version, true));
+        CWalletDBWrapper dbw(&bitdb, "pq_retired_" + std::to_string(version) + ".dat");
+        {
+            CDB raw(dbw, "cr+");
+            BOOST_REQUIRE(raw.Write(std::string("minversion"), version));
+        }
+        CWallet wallet;
+        CWalletDB db(dbw, "r+");
+        BOOST_CHECK(db.LoadWallet(&wallet) == DB_TOO_NEW);
+    }
+    BOOST_CHECK(IsPQWalletFeatureForNetwork(180703, false));
+    BOOST_CHECK(!IsPQWalletFeatureForNetwork(180703, true));
+    BOOST_CHECK(IsPQWalletFeatureForNetwork(180704, true));
+    BOOST_CHECK(!IsPQWalletFeatureForNetwork(180704, false));
+
+    // Reject obsolete key records even without an obsolete version marker.
+    // This also covers a previously migrated v2 wallet retaining such records.
+    for (const std::string type : {"pqkey65v1", "pqnext65v1", "pqpool65v1"}) {
+        CWalletDBWrapper dbw(&bitdb, type + "_rejected.dat");
+        {
+            CDB raw(dbw, "cr+");
+            BOOST_REQUIRE(raw.Write(std::string("minversion"), int(FEATURE_NO_DEFAULT_KEY)));
+            BOOST_REQUIRE(raw.Write(type, std::vector<unsigned char>(60, 1)));
+        }
+        CWallet wallet;
+        {
+            CWalletDB db(dbw, "r+");
+            BOOST_CHECK(db.LoadWallet(&wallet) == DB_CORRUPT);
+        }
+        {
+            CDB raw(dbw, "r+");
+            std::vector<unsigned char> record;
+            BOOST_REQUIRE(raw.Read(type, record));
+            BOOST_CHECK(record == std::vector<unsigned char>(60, 1));
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(pq_recovery_scan_range)
 {
     // A chain with genuinely absent pre-activation block data in the
