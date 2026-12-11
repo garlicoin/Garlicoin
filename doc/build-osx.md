@@ -13,7 +13,7 @@ The repository currently validates:
 | Intel x86_64 | `macos-15-intel` | macOS 10.13 | `osx64` |
 | Apple Silicon ARM64 | `macos-15` | macOS 11.0 | `osx-arm64` |
 
-Both paths use Xcode 16, macOS SDK 15.0, Qt 5.15.19, OpenSSL 3.5.9, and Berkeley DB 4.8.30 for wallet compatibility.
+Both paths use Xcode 16, macOS SDK 15.0, Qt 5.15.19, OpenSSL 3.5.10, and Berkeley DB 4.8.30 for wallet compatibility.
 
 Qt, OpenSSL, Berkeley DB, and the other pinned dependencies are built through the repository `depends` system. Release validation checks that the expected pinned libraries are used and that non-system Qt/OpenSSL/BDB dynamic dependencies are not left behind.
 

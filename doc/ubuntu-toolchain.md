@@ -7,7 +7,7 @@ Ubuntu 22.04 remains the maintained Linux CI/release baseline. Ubuntu 24.04 is u
 The maintained `depends` stack used by current validation includes:
 
 - Qt 5.15.19;
-- OpenSSL 3.5.9;
+- OpenSSL 3.5.10;
 - Berkeley DB 4.8.30 for wallet compatibility.
 
 Exact dependency recipes under `depends/packages/` are authoritative.

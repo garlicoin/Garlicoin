@@ -53,7 +53,7 @@ Build and dependency work
 
 For CI/release-equivalent builds, prefer the pinned `depends` stack. The package recipes under `depends/packages/` are the source of truth for dependency versions and platform-specific build options.
 
-The current maintenance baseline includes Qt 5.15.19, OpenSSL 3.5.9, and Berkeley DB 4.8.30 wallet compatibility.
+The current maintenance baseline includes Qt 5.15.19, OpenSSL 3.5.10, and Berkeley DB 4.8.30 wallet compatibility.
 
 Do not weaken hardening or compiler diagnostics simply to make an unsupported dependency/toolchain combination compile.
 

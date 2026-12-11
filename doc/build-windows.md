@@ -13,7 +13,7 @@ Validated target
 - wallet enabled;
 - Qt 5 GUI enabled.
 
-The current dependency baseline includes Qt 5.15.19, OpenSSL 3.5.9, and Berkeley DB 4.8.30 for wallet compatibility.
+The current dependency baseline includes Qt 5.15.19, OpenSSL 3.5.10, and Berkeley DB 4.8.30 for wallet compatibility.
 
 Host tools
 ----------

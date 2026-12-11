@@ -25,15 +25,17 @@ Validation before publication
 All relevant pull-request and branch checks should be green before requesting publication. The maintained release set currently validates at least:
 
 - Linux x86_64 build and tests;
+- native Linux ARM64 build and smoke tests;
 - Windows x86_64 MinGW build;
 - native macOS Intel x86_64 build;
 - native macOS Apple Silicon ARM64 build;
-- wallet compatibility and smoke coverage relevant to the changes;
+- wallet compatibility and smoke coverage, including Intel → ARM64 → Intel BDB 4.8 wallet interchange;
+- all six exact-tag Post-Quantum Research CI jobs (Linux x86_64/ARM64, macOS Intel/ARM64, Windows cross-build and native Windows runtime);
 - cross-platform release packaging through `.github/workflows/release-validation-ci.yml`.
 
 The release-validation workflow builds the pinned `depends` stack and checks release artifacts for the expected target format. The macOS jobs additionally verify Mach-O architecture, deployment target, dynamic linkage, app packaging, and DMG contents. Apple Silicon validation also covers the dedicated ARM64 package and the wallet interchange checks defined by the current workflow.
 
-A successful run on the final `master` commit is useful pre-publication evidence, but the publisher always dispatches a fresh validation run for the exact release tag. The exact-tag run is the publication gate.
+A successful run on the final `master` commit is useful pre-publication evidence, but it does not replace the exact-tag release validation and PQ regression publication gates. The publisher dispatches both workflows by default or accepts matching existing workflow_dispatch run IDs through its manual inputs.
 
 Request a release
 -----------------
@@ -84,13 +86,21 @@ After the release request is accepted, `.github/workflows/tagged-release.yml`:
 
 1. validates the requested release label and the `configure.ac` base version;
 2. creates or verifies the exact release tag on the requested commit;
-3. dispatches `.github/workflows/release-validation-ci.yml` using that tag;
-4. waits for the exact-tag validation run to succeed;
-5. downloads the Linux, Windows, macOS Intel, and macOS ARM64 artifacts;
+3. selects or dispatches `.github/workflows/release-validation-ci.yml` and `.github/workflows/post-quantum-ci.yml` using that exact tag and commit;
+4. waits for both runs to complete successfully;
+5. downloads the Linux x86_64/ARM64, Windows, macOS Intel and macOS ARM64 artifacts;
 6. verifies the ARM64 checksums and assembles the public asset names;
 7. generates a combined `SHA256SUMS` manifest;
 8. extracts the packaged Linux daemon and verifies its reported version against the requested release label;
-9. creates or updates the GitHub Release.
+9. rechecks the identity, successful conclusions, attempt numbers, all six required PQ jobs and remote tag commit;
+10. creates or updates the GitHub Release.
+
+Retrying a failed publication
+-----------------------------
+
+When a hosted runner or packaging job fails, retain the exact tag and retry the failed validation jobs after the run has finished, as long as required artifacts are available. The release workflow retains isolated, unfunded regtest wallet fixtures for three days and permits artifact replacement on reruns. ARM64 DMG detach uses five bounded attempts and preserves test failures. A transient DMG creation failure may still require a job retry. If fixtures or required package artifacts expire, rerun their producers and dependent jobs. Ensure the final attempt contains every required successful PQ job; if not, rerun the full PQ workflow.
+
+Once both exact-tag runs pass, use the publisher's **Run workflow** form with `release_tag`, `validation_run_id` and `pq_run_id` rather than rerunning the original branch-create publisher (which would dispatch new validations). Both reused runs must be workflow_dispatch runs for the same repository, tag and SHA. Confirm all eight release jobs and all six PQ jobs passed; skipped required jobs are not acceptable. Do not move a published tag.
 
 For a release candidate, the binary-version check requires an exact match such as:
 
@@ -106,6 +116,7 @@ Release artifacts
 The maintained release workflow currently produces:
 
 - Linux x86_64 archive;
+- Linux ARM64 archive;
 - source archive;
 - Windows x86_64 ZIP;
 - Windows x86_64 NSIS installer;
@@ -138,7 +149,7 @@ For a stable release:
 - use `Garlicoin Core X.Y.Z - GRLC.eu Maintenance Release` as the maintained release title;
 - verify the release page, download links, asset names, checksums, and reported binary versions after publication.
 
-The published `v0.18.5` stable release is the current reference example. The `release/v0.18.5` request targeted commit `241847936223a3024cdb507d2b43bbb29aa33694`; exact-tag Release Validation run `38888269314` passed, Tagged Release Publisher run `38888241886` completed successfully, and the resulting GitHub Release was published as the stable GRLC.eu maintenance release.
+The published [v0.18.7 stable release](https://github.com/garlicoin/Garlicoin/releases/tag/v0.18.7) is the current reference example. Commit `5962e4d45a0a53f3c29ed3a7f7457fcde10149b5` passed [Release Validation run 48264880772](https://github.com/garlicoin/Garlicoin/actions/runs/48264880772) (attempt 9, eight jobs) and [PQ run 48264905612](https://github.com/garlicoin/Garlicoin/actions/runs/48264905612) (attempt 2, six jobs). The manual [Tagged Release Publisher run 48721776572](https://github.com/garlicoin/Garlicoin/actions/runs/48721776572) reused both runs and published the stable release on 11 December 2026.
 
 After publication
 -----------------

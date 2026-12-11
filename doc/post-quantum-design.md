@@ -817,8 +817,7 @@ block finalization may create persistent divergent views. Evaluate miner
 enforcement readiness, exchange/node adoption and operational recovery
 before a separate activation decision. The pinned dependency remains
 OpenSSL 3.5.10. The existing conservative 1000-sigop charge per PQ input
-is retained for activated regtest. Publication still requires exact-tag
-release and PQ validation. No independent certification is claimed.
+is retained for activated regtest. Publication required exact-tag release and PQ validation. No independent certification is claimed.
 
 ## Final wallet compatibility — explicit PQ initialization
 
@@ -1006,3 +1005,7 @@ and recursive descendant eviction are unchanged. Strict-policy regtest
 checks the actual cleanup log count around the boundary and ordinary
 rewinds; existing permissive tests cover PQ spending and legacy descendants.
 No consensus changes or measured performance claims.
+
+## Stable 0.18.7 publication (2026-12-11)
+
+The stable release was published with mainnet and testnet activation disabled. All eight exact-tag release-validation jobs and all six PQ jobs passed for commit `5962e4d45a0a53f3c29ed3a7f7457fcde10149b5`: [release validation](https://github.com/garlicoin/Garlicoin/actions/runs/48264880772), [PQ regression](https://github.com/garlicoin/Garlicoin/actions/runs/48264905612), [publisher](https://github.com/garlicoin/Garlicoin/actions/runs/48721776572). The released dependency is OpenSSL 3.5.10 with the pinned provider patch; references to 3.5.9 above document earlier research and source reviews. These results do not authorize mainnet activation or establish independent cryptographic certification. See [release notes](release-notes-0.18.7.md) for operational limitations.

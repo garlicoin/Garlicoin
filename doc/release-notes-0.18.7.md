@@ -83,6 +83,11 @@ Ordinary wallet fixes also apply on mainnet.
   explicit `recoverpqkeys` for larger lookahead (up to 100000 per branch).
   The ordinary keypool and existing larger PQ pools are not reduced.
 
+Library API compatibility
+-------------------------
+
+- The libbitcoinconsensus API version has increased from 1 to 2. Existing verification function signatures and the legacy VERIFY_ALL flag mask remain unchanged. Consumers requiring exactly API version 1 may need updating. See [shared libraries](shared-libraries.md).
+
 Dependencies and packages
 -------------------------
 
@@ -103,3 +108,8 @@ Skipped, failed, cancelled or incomplete required jobs prevent publication.
 These tests are not independent cryptographic or consensus certification.
 
 Source: https://github.com/garlicoin/Garlicoin
+
+Post-publication record (11 December 2026)
+----------------------------------------
+
+The published stable tag points to `5962e4d45a0a53f3c29ed3a7f7457fcde10149b5`. All eight [release validation jobs](https://github.com/garlicoin/Garlicoin/actions/runs/48264880772), including Intel → ARM64 → Intel wallet interchange, and all six [PQ regression jobs](https://github.com/garlicoin/Garlicoin/actions/runs/48264905612) passed. The [publisher](https://github.com/garlicoin/Garlicoin/actions/runs/48721776572) published nine packages and SHA256SUMS. This documentation follow-up does not modify the published tag or assets.
