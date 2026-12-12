@@ -43,7 +43,7 @@ class Wallet0187Compatibility(BitcoinTestFramework):
         info = node.getwalletinfo()
         version = info["walletversion"]
         assert_equal(info["unlocked_until"], 0)
-        assert_equal(info["pq_keypoolsize"], 0)
+        assert "pq_keypoolsize" not in info
         assert info["balance"] > 0
         coins = node.listunspent(1)
         assert coins
@@ -64,11 +64,11 @@ class Wallet0187Compatibility(BitcoinTestFramework):
         assert_equal(node.getwalletinfo()["balance"], info["balance"])
         assert_equal(node.getwalletinfo()["walletversion"], version)
         assert_equal(node.getwalletinfo()["unlocked_until"], 0)
-        assert_equal(node.getwalletinfo()["pq_keypoolsize"], 0)
+        assert "pq_keypoolsize" not in node.getwalletinfo()
         assert_raises_rpc_error(-14, "incorrect", node.walletpassphrase, "wrong", 600)
         node.walletpassphrase(passphrase, 600)
         assert_equal(node.getwalletinfo()["walletversion"], version)
-        assert_equal(node.getwalletinfo()["pq_keypoolsize"], 0)
+        assert "pq_keypoolsize" not in node.getwalletinfo()
         raw = node.createrawtransaction([{"txid": coin["txid"], "vout": coin["vout"]}],
                                         {receive: coin["amount"] - Decimal("0.01")})
         signed = node.signrawtransaction(raw)
