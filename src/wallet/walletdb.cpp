@@ -625,11 +625,10 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
         int nMinVersion = 0;
         if (batch.Read((std::string)"minversion", nMinVersion))
         {
-            if (!WalletVersionSupported(nMinVersion)) {
-                if (IsObsoletePQWalletFeature(nMinVersion))
-                    LogPrintf("Unsupported experimental PQ wallet version %d; use an older compatible regtest build to recover funds\n", nMinVersion);
+            if (IsObsoletePQWalletFeature(nMinVersion))
+                return DB_PQ_FORMAT_RETIRED;
+            if (!WalletVersionSupported(nMinVersion))
                 return DB_TOO_NEW;
-            }
             pwallet->LoadMinVersion(nMinVersion);
         }
 
@@ -659,6 +658,10 @@ DBErrors CWalletDB::LoadWallet(CWallet* pwallet)
             std::string strType, strErr;
             if (!ReadKeyValue(pwallet, ssKey, ssValue, wss, strType, strErr))
             {
+                if (IsObsoletePQRecord(strType)) {
+                    pcursor->close();
+                    return DB_PQ_FORMAT_RETIRED;
+                }
                 // losing keys is considered a catastrophic error, anything else
                 // we assume the user can live with:
                 if (IsKeyType(strType) || strType == "defaultkey")
@@ -737,6 +740,8 @@ DBErrors CWalletDB::FindWalletTx(std::vector<uint256>& vTxHash, std::vector<CWal
         int nMinVersion = 0;
         if (batch.Read((std::string)"minversion", nMinVersion))
         {
+            if (IsObsoletePQWalletFeature(nMinVersion))
+                return DB_PQ_FORMAT_RETIRED;
             if (!WalletVersionSupported(nMinVersion))
                 return DB_TOO_NEW;
         }
@@ -767,7 +772,7 @@ DBErrors CWalletDB::FindWalletTx(std::vector<uint256>& vTxHash, std::vector<CWal
             ssKey >> strType;
             if (IsObsoletePQRecord(strType)) {
                 pcursor->close();
-                return DB_CORRUPT;
+                return DB_PQ_FORMAT_RETIRED;
             }
             if (strType == "tx") {
                 uint256 hash;

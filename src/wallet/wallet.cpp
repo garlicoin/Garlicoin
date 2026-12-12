@@ -4786,7 +4786,10 @@ CWallet* CWallet::CreateWalletFromFile(const std::string walletFile)
         std::unique_ptr<CWallet> tempWallet = MakeUnique<CWallet>(std::move(dbw));
         DBErrors nZapWalletRet = tempWallet->ZapWalletTx(vWtx);
         if (nZapWalletRet != DB_LOAD_OK) {
-            InitError(strprintf(_("Error loading %s: Wallet corrupted"), walletFile));
+            if (nZapWalletRet == DB_PQ_FORMAT_RETIRED)
+                InitError(strprintf(_("Error loading %s: This experimental PQ wallet format is no longer supported. Open a copy of the wallet using Garlicoin Core 0.18.7 or an earlier compatible regtest build."), walletFile));
+            else
+                InitError(strprintf(_("Error loading %s: Wallet corrupted"), walletFile));
             return nullptr;
         }
     }
@@ -4809,6 +4812,10 @@ CWallet* CWallet::CreateWalletFromFile(const std::string walletFile)
             InitWarning(strprintf(_("Error reading %s! All keys read correctly, but transaction data"
                                          " or address book entries might be missing or incorrect."),
                 walletFile));
+        }
+        else if (nLoadWalletRet == DB_PQ_FORMAT_RETIRED) {
+            InitError(strprintf(_("Error loading %s: This experimental PQ wallet format is no longer supported. Open a copy of the wallet using Garlicoin Core 0.18.7 or an earlier compatible regtest build."), walletFile));
+            return nullptr;
         }
         else if (nLoadWalletRet == DB_TOO_NEW) {
             InitError(strprintf(_("Error loading %s: Wallet requires newer version of %s"), walletFile, _(PACKAGE_NAME)));

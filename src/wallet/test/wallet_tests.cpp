@@ -10,6 +10,7 @@
 #include <vector>
 
 #include <chain.h>
+#include <chainparams.h>
 #include <consensus/validation.h>
 #include <rpc/server.h>
 #include <script/standard.h>
@@ -798,10 +799,11 @@ BOOST_AUTO_TEST_CASE(pq_retired_wallet_formats_rejected)
         }
         CWallet wallet;
         CWalletDB db(dbw, "r+");
-        BOOST_CHECK(db.LoadWallet(&wallet) == DB_TOO_NEW);
+        BOOST_CHECK(db.LoadWallet(&wallet) == DB_PQ_FORMAT_RETIRED);
         std::vector<uint256> hashes;
         std::vector<CWalletTx> txs;
-        BOOST_CHECK(db.FindWalletTx(hashes, txs) == DB_TOO_NEW);
+        BOOST_CHECK(db.FindWalletTx(hashes, txs) == DB_PQ_FORMAT_RETIRED);
+        BOOST_CHECK(db.ZapWalletTx(txs) == DB_PQ_FORMAT_RETIRED);
         CDataStream key(SER_DISK, CLIENT_VERSION), value(SER_DISK, CLIENT_VERSION);
         key << std::string("minversion");
         value << version;
@@ -829,10 +831,11 @@ BOOST_AUTO_TEST_CASE(pq_retired_wallet_formats_rejected)
         CWallet wallet;
         {
             CWalletDB db(dbw, "r+");
-            BOOST_CHECK(db.LoadWallet(&wallet) == DB_CORRUPT);
+            BOOST_CHECK(db.LoadWallet(&wallet) == DB_PQ_FORMAT_RETIRED);
             std::vector<uint256> hashes;
             std::vector<CWalletTx> txs;
-            BOOST_CHECK(db.FindWalletTx(hashes, txs) == DB_CORRUPT);
+            BOOST_CHECK(db.FindWalletTx(hashes, txs) == DB_PQ_FORMAT_RETIRED);
+            BOOST_CHECK(db.ZapWalletTx(txs) == DB_PQ_FORMAT_RETIRED);
         }
         {
             CDB raw(dbw, "r+");
@@ -859,6 +862,87 @@ BOOST_AUTO_TEST_CASE(pq_retired_wallet_formats_rejected)
             }
             BOOST_CHECK(CWalletDB::RecoverKeysOnlyFilter(&wallet, key, value));
         }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(pq_mainnet_wallet_reopen)
+{
+    // Test only the real BDB loader with the mainnet domain configured.
+    // No production activation setting or chain history is changed.
+    LOCK(cs_main);
+    auto& consensus = const_cast<Consensus::Params&>(Params().GetConsensus());
+    BOOST_REQUIRE(consensus.MLDSA65Mainnet);
+    BOOST_REQUIRE(consensus.MLDSA65Height < 0);
+    struct RestoreHeight {
+        Consensus::Params& params;
+        int height;
+        ~RestoreHeight() { params.MLDSA65Height = height; }
+    } restore{consensus, consensus.MLDSA65Height};
+
+    struct TestStore : CCryptoKeyStore {
+        using CCryptoKeyStore::EncryptKeys;
+        using CCryptoKeyStore::Unlock;
+        using CCryptoKeyStore::DerivePQSeed;
+        using CCryptoKeyStore::PQChildTag;
+        using CCryptoKeyStore::mapCryptedKeys;
+    } store;
+    CKey legacy;
+    legacy.MakeNewKey(true);
+    const CPubKey pub = legacy.GetPubKey();
+    BOOST_REQUIRE(store.AddKeyPubKey(legacy, pub));
+    CKeyingMaterial master(32, 0x31);
+    BOOST_REQUIRE(store.EncryptKeys(master));
+    BOOST_REQUIRE(store.Unlock(master));
+    SecureString passphrase("disposable-180704-test");
+    CMasterKey masterRecord;
+    masterRecord.vchSalt.assign(WALLET_CRYPTO_SALT_SIZE, 0x42);
+    CCrypter crypter;
+    BOOST_REQUIRE(crypter.SetKeyFromPassphrase(passphrase, masterRecord.vchSalt,
+        masterRecord.nDeriveIterations, masterRecord.nDerivationMethod));
+    BOOST_REQUIRE(crypter.Encrypt(master, masterRecord.vchCryptedKey));
+    CKeyingMaterial derived;
+    BOOST_REQUIRE(store.DerivePQSeed(0, derived, true));
+    mldsa65::Seed seed{};
+    BOOST_REQUIRE_EQUAL(derived.size(), seed.size());
+    std::copy(derived.begin(), derived.end(), seed.begin());
+    auto pqkey = mldsa65::FromSeed(seed);
+    BOOST_REQUIRE(bool(pqkey));
+    mldsa65::PublicKey pqpub{};
+    mldsa65::KeyHash commitment{};
+    BOOST_REQUIRE(mldsa65::ExportPublic(pqkey, pqpub));
+    BOOST_REQUIRE(mldsa65::PublicKeyHash(pqpub, commitment));
+    uint256 id, tag;
+    std::copy(commitment.begin(), commitment.end(), id.begin());
+    BOOST_REQUIRE(store.PQChildTag(0, id, tag, true));
+    BOOST_REQUIRE(store.Lock());
+
+    CWalletDBWrapper dbw(&bitdb, "pq_mainnet_reopen.dat");
+    {
+        CWalletDB db(dbw, "cr+");
+        BOOST_REQUIRE(db.WriteMasterKey(1, masterRecord));
+        BOOST_REQUIRE(db.WriteCryptedKey(pub, store.mapCryptedKeys.at(pub.GetID()).second, CKeyMetadata(1)));
+        BOOST_REQUIRE(db.WritePQState({1, 0, 1, 0, 0}, {{0, {id, tag}}}, true));
+    }
+    {
+        CWallet disabled;
+        CWalletDB db(dbw, "r+");
+        BOOST_CHECK(db.LoadWallet(&disabled) == DB_TOO_NEW);
+    }
+    consensus.MLDSA65Height = 1;
+    {
+        CWallet reopened;
+        CWalletDB db(dbw, "r+");
+        BOOST_REQUIRE(db.LoadWallet(&reopened) == DB_LOAD_OK);
+        BOOST_CHECK_EQUAL(reopened.GetVersion(), 180704);
+        BOOST_CHECK(reopened.ValidPQIndex());
+        BOOST_CHECK(reopened.HavePQKey(id));
+        BOOST_CHECK_EQUAL(reopened.GetPQNextIndex(), 1);
+        BOOST_CHECK(reopened.IsLocked());
+        BOOST_REQUIRE(reopened.Unlock(passphrase));
+        CKey recovered;
+        BOOST_REQUIRE(reopened.GetKey(pub.GetID(), recovered));
+        BOOST_CHECK(recovered.GetPubKey() == pub);
+        BOOST_REQUIRE(reopened.Lock());
     }
 }
 
