@@ -137,10 +137,6 @@ protected:
     CryptedKeyMap mapCryptedKeys;
     bool DerivePQSeed(uint32_t index, CKeyingMaterial& seed, bool mainnet = false) const;
     bool PQChildTag(uint32_t index, const uint256& id, uint256& tag, bool mainnet = false) const;
-    bool WrapPQSeed(const uint256& id, const CKeyingMaterial& seed,
-                    std::vector<unsigned char>& record) const;
-    bool UnwrapPQSeed(const uint256& id, const std::vector<unsigned char>& record,
-                      CKeyingMaterial& seed) const;
 
 public:
     CCryptoKeyStore() : fUseCrypto(false), fDecryptionThoroughlyChecked(false)

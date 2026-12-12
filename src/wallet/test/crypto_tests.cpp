@@ -200,23 +200,23 @@ BOOST_AUTO_TEST_CASE(secret_memory_cleanup)
     }
 }
 
-BOOST_AUTO_TEST_CASE(pq_seed_authenticated_encryption)
+BOOST_AUTO_TEST_CASE(pq_seed_derivation_and_child_authentication)
 {
     struct PQTestStore : CCryptoKeyStore {
         using CCryptoKeyStore::EncryptKeys;
         using CCryptoKeyStore::Unlock;
         using CCryptoKeyStore::DerivePQSeed;
-        using CCryptoKeyStore::WrapPQSeed;
         using CCryptoKeyStore::PQChildTag;
-        using CCryptoKeyStore::UnwrapPQSeed;
     } store;
     CKey legacy;
     legacy.MakeNewKey(true);
     BOOST_REQUIRE(store.AddKeyPubKey(legacy, legacy.GetPubKey()));
-    CKeyingMaterial master(32, 0x31), seed(32, 0x42), decoded;
+    CKeyingMaterial master(32, 0x31);
     const uint256 id = GetRandHash();
-    std::vector<unsigned char> record, second;
-    BOOST_CHECK(!store.WrapPQSeed(id, seed, record));
+    CKeyingMaterial lockedSeed;
+    uint256 lockedTag;
+    BOOST_CHECK(!store.DerivePQSeed(0, lockedSeed));
+    BOOST_CHECK(!store.PQChildTag(0, id, lockedTag));
     BOOST_REQUIRE(store.EncryptKeys(master));
     BOOST_REQUIRE(store.Unlock(master));
     CKeyingMaterial derived;
@@ -238,32 +238,22 @@ BOOST_AUTO_TEST_CASE(pq_seed_authenticated_encryption)
     BOOST_CHECK(HexStr(derived.begin(), derived.end()) == "a04a62c809017474acfc4641951f9476a8bf839ab2360d5f72e5c7e6a45d4f91");
     BOOST_REQUIRE(store.DerivePQSeed(256, derived));
     BOOST_CHECK(HexStr(derived.begin(), derived.end()) == "3f9a36cc5d3bbbf07589e4b919d861890cefca6a9b2d470343efc0fcd75f34cb");
-    BOOST_REQUIRE(store.WrapPQSeed(id, seed, record));
-    BOOST_REQUIRE_EQUAL(record.size(), 60);
-    BOOST_REQUIRE(store.WrapPQSeed(id, seed, second));
-    BOOST_CHECK(record != second);
-    BOOST_REQUIRE(store.UnwrapPQSeed(id, record, decoded));
-    BOOST_CHECK(decoded == seed);
-    for (std::size_t i = 0; i < record.size(); ++i) {
-        auto changed = record;
-        changed[i] ^= 1;
-        BOOST_CHECK(!store.UnwrapPQSeed(id, changed, decoded));
-        BOOST_CHECK(decoded.empty());
-    }
-    auto wrong = id;
-    wrong.begin()[0] ^= 1;
-    BOOST_CHECK(!store.UnwrapPQSeed(wrong, record, decoded));
-    auto short_record = record;
-    short_record.pop_back();
-    BOOST_CHECK(!store.UnwrapPQSeed(id, short_record, decoded));
+    uint256 otherIndexTag, otherIdTag;
+    auto otherId = id;
+    otherId.begin()[0] ^= 1;
+    BOOST_REQUIRE(store.PQChildTag(1, id, otherIndexTag));
+    BOOST_REQUIRE(store.PQChildTag(0, otherId, otherIdTag));
+    BOOST_CHECK(otherIndexTag != regtestTag);
+    BOOST_CHECK(otherIdTag != regtestTag);
     BOOST_REQUIRE(store.Lock());
     BOOST_CHECK(!store.DerivePQSeed(0, derived));
     BOOST_CHECK(derived.empty());
-    BOOST_CHECK(!store.UnwrapPQSeed(id, record, decoded));
-    BOOST_CHECK(!store.WrapPQSeed(id, seed, second));
+    BOOST_CHECK(!store.PQChildTag(0, id, lockedTag));
     BOOST_REQUIRE(store.Unlock(master));
-    BOOST_REQUIRE(store.UnwrapPQSeed(id, record, decoded));
-    BOOST_CHECK(decoded == seed);
+    BOOST_REQUIRE(store.DerivePQSeed(0, repeated, true));
+    BOOST_CHECK(repeated == mainnetSeed);
+    BOOST_REQUIRE(store.PQChildTag(0, id, repeatedTag, true));
+    BOOST_CHECK(repeatedTag == mainnetTag);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

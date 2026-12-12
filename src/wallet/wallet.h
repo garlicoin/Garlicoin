@@ -97,10 +97,8 @@ enum WalletFeature
 
     FEATURE_NO_DEFAULT_KEY = 159900, // Wallet without a default key written
 
-    // Experimental wallet format; old 0.18.6 releases must refuse to open it.
-    FEATURE_PQ_EXPERIMENT = 180700,
-    FEATURE_PQ_DETERMINISTIC = 180701,
-    FEATURE_PQ_AUTORECOVERY = 180702,
+    // Retired experimental formats 180700..180702 are reserved and rejected.
+    // Current deterministic PQ formats retain their on-disk version numbers.
     FEATURE_PQ_HD_POOL = 180703,
     FEATURE_PQ_MAINNET_HD_POOL = 180704, // distinct mainnet key derivation domain
 
@@ -112,10 +110,20 @@ inline WalletFeature PQPoolWalletFeature(bool mainnet)
     return mainnet ? FEATURE_PQ_MAINNET_HD_POOL : FEATURE_PQ_HD_POOL;
 }
 
+inline bool IsObsoletePQWalletFeature(int version)
+{
+    return version >= 180700 && version <= 180702;
+}
+
+inline bool IsPQWalletFeature(int version)
+{
+    return IsObsoletePQWalletFeature(version) ||
+        version == FEATURE_PQ_HD_POOL || version == FEATURE_PQ_MAINNET_HD_POOL;
+}
+
 inline bool IsPQWalletFeatureForNetwork(int version, bool mainnet)
 {
-    return mainnet ? version == FEATURE_PQ_MAINNET_HD_POOL :
-        (version >= FEATURE_PQ_EXPERIMENT && version <= FEATURE_PQ_HD_POOL);
+    return version == PQPoolWalletFeature(mainnet);
 }
 
 // The software version and supported wallet-format version need not match.
@@ -763,11 +771,7 @@ private:
      */
     bool AddWatchOnly(const CScript& dest) override;
 
-    std::map<uint256, std::vector<unsigned char>> mapPQKeys;
-    uint32_t nPQNextIndex{0};
-    // Legacy fixed pool is retained for migration; v2 children are indexed
-    // by the original v1 derivation index (even receive, odd change).
-    std::vector<uint256> vPQPool;
+    // Deterministic children use even receive and odd change indices.
     std::map<uint256, uint32_t> mapPQPool;
     std::map<uint32_t, std::pair<uint256, uint256>> mapPQChildren;
     uint32_t nPQNext[2]{0, 0};
@@ -959,17 +963,13 @@ public:
     bool AddCryptedKey(const CPubKey &vchPubKey, const std::vector<unsigned char> &vchCryptedSecret) override;
     //! Adds an encrypted key to the store, without saving it to disk (used by LoadWallet)
     bool LoadCryptedKey(const CPubKey &vchPubKey, const std::vector<unsigned char> &vchCryptedSecret);
-    bool LoadPQKey(const uint256& id, const std::vector<unsigned char>& record);
     bool HasPQKeys() const;
     bool HavePQKey(const uint256& id) const override;
     bool PQWalletActive() const;
     bool NewPQDestination(CTxDestination& dest, bool internal = false);
     bool SignPQInput(const CTransaction& tx, unsigned int nIn, const CTxOut& prevout, SignatureData& data) const;
-    static constexpr uint32_t PQ_LEGACY_KEYS = 10000;
     static constexpr uint32_t PQ_MAX_BRANCH = 0x7fffffff;
     static constexpr uint32_t PQ_MAX_LOOKAHEAD = 100000;
-    bool LoadPQNextIndex(uint32_t next);
-    bool LoadPQPool(const std::vector<uint256>& pool);
     bool LoadPQChild(uint32_t index, const std::pair<uint256, uint256>& record);
     bool LoadPQState(const std::vector<uint32_t>& state);
     // Prepare keys without scanning blocks. Only explicit recovery scans.

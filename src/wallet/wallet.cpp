@@ -390,22 +390,16 @@ struct ScopedPQSeed {
 };
 }
 
-bool CWallet::LoadPQKey(const uint256& id, const std::vector<unsigned char>& record)
-{
-    LOCK(cs_wallet);
-    return record.size() == 60 && mapPQKeys.emplace(id, record).second;
-}
-
 bool CWallet::HasPQKeys() const
 {
     LOCK(cs_wallet);
-    return !mapPQKeys.empty() || !mapPQPool.empty() || fPQStateLoaded;
+    return !mapPQPool.empty() || fPQStateLoaded;
 }
 
 bool CWallet::HavePQKey(const uint256& id) const
 {
     LOCK(cs_wallet);
-    return mapPQKeys.count(id) != 0 || mapPQPool.count(id) != 0;
+    return mapPQPool.count(id) != 0;
 }
 
 bool CWallet::PQWalletActive() const
@@ -470,29 +464,6 @@ uint32_t PQDesiredEnd(uint32_t next, uint32_t target)
 }
 }
 
-bool CWallet::LoadPQNextIndex(uint32_t next)
-{
-    LOCK(cs_wallet);
-    if (nPQNextIndex != 0 || next == 0 || next > PQ_LEGACY_KEYS) return false;
-    nPQNextIndex = next;
-    return true;
-}
-
-bool CWallet::LoadPQPool(const std::vector<uint256>& pool)
-{
-    LOCK(cs_wallet);
-    if (!vPQPool.empty() || pool.size() != PQ_LEGACY_KEYS) return false;
-    std::set<uint256> seen;
-    for (uint32_t i = 0; i < pool.size(); ++i) {
-        const auto existing = mapPQPool.find(pool[i]);
-        if (!seen.insert(pool[i]).second ||
-            (existing != mapPQPool.end() && existing->second != i)) return false;
-    }
-    vPQPool = pool;
-    for (uint32_t i = 0; i < pool.size(); ++i) mapPQPool.emplace(pool[i], i);
-    return true;
-}
-
 bool CWallet::LoadPQChild(uint32_t index, const std::pair<uint256, uint256>& record)
 {
     LOCK(cs_wallet);
@@ -520,33 +491,22 @@ bool CWallet::LoadPQState(const std::vector<uint32_t>& state)
 bool CWallet::ValidPQIndex() const
 {
     LOCK(cs_wallet);
+    if (IsObsoletePQWalletFeature(nWalletVersion)) return false;
     if (nWalletVersion == FEATURE_PQ_HD_POOL || nWalletVersion == FEATURE_PQ_MAINNET_HD_POOL) {
-        if (nWalletVersion == FEATURE_PQ_MAINNET_HD_POOL &&
-            (nPQNextIndex != 0 || !vPQPool.empty() || !mapPQKeys.empty())) return false;
         if (!fPQStateLoaded ||
             mapPQChildren.size() != static_cast<uint64_t>(nPQDerived[0]) + nPQDerived[1] ||
-            nPQNext[0] < (nPQNextIndex + 1) / 2 || nPQNext[1] < nPQNextIndex / 2) return false;
+            mapPQPool.size() != mapPQChildren.size()) return false;
         for (const auto& entry : mapPQChildren)
             if (entry.first / 2 >= nPQDerived[entry.first & 1]) return false;
-        for (uint32_t i = 0; i < vPQPool.size(); ++i) {
-            const auto child = mapPQChildren.find(i);
-            if (child == mapPQChildren.end() || child->second.first != vPQPool[i]) return false;
-        }
         return true;
     }
-    if (fPQStateLoaded || !mapPQChildren.empty()) return false;
-    if (nWalletVersion == FEATURE_PQ_AUTORECOVERY)
-        return vPQPool.size() == PQ_LEGACY_KEYS && nPQNextIndex <= PQ_LEGACY_KEYS;
-    if (!vPQPool.empty()) return false;
-    if (nWalletVersion == FEATURE_PQ_DETERMINISTIC)
-        return nPQNextIndex > 0 && nPQNextIndex <= PQ_LEGACY_KEYS && mapPQKeys.size() >= nPQNextIndex;
-    return nPQNextIndex == 0;
+    return !fPQStateLoaded && mapPQChildren.empty() && mapPQPool.empty();
 }
 
 uint32_t CWallet::GetPQBranchIndex(bool internal) const
 {
     LOCK(cs_wallet);
-    return fPQStateLoaded ? nPQNext[internal] : (nPQNextIndex + (internal ? 0 : 1)) / 2;
+    return fPQStateLoaded ? nPQNext[internal] : 0;
 }
 
 uint32_t CWallet::GetPQNextIndex() const
@@ -602,10 +562,7 @@ bool CWallet::CommitPQPoolState(const uint32_t next[2], const uint32_t ends[2],
         if (index / 2 != expected[chain] || expected[chain] >= ends[chain] ||
             mapPQChildren.count(index) ||
             (old != mapPQPool.end() && old->second != index) ||
-            !added.insert(id).second ||
-            (index < vPQPool.size() && vPQPool[index] != id) ||
-            (nWalletVersion == FEATURE_PQ_DETERMINISTIC && index < nPQNextIndex &&
-             !mapPQKeys.count(id))) return false;
+            !added.insert(id).second) return false;
         ++expected[chain];
     }
     if (expected[0] != ends[0] || expected[1] != ends[1]) return false;
@@ -639,9 +596,7 @@ bool CWallet::TopUpPQPool(uint32_t external, uint32_t internal, uint32_t target,
     uint32_t ends[2] = {nPQDerived[0], nPQDerived[1]};
     std::vector<PQChildRecord> children;
     for (uint32_t chain = 0; chain < 2; ++chain) {
-        // Old experimental pools are migrated only by explicit recovery.
-        const uint32_t legacy = (static_cast<uint32_t>(vPQPool.size()) + 1 - chain) / 2;
-        ends[chain] = std::max(std::max(ends[chain], PQDesiredEnd(next[chain], target)), legacy);
+        ends[chain] = std::max(ends[chain], PQDesiredEnd(next[chain], target));
         for (uint32_t i = nPQDerived[chain]; i < ends[chain]; ++i) {
             const uint32_t index = 2 * i + chain;
             uint256 id, tag;
@@ -685,32 +640,20 @@ bool CWallet::RecoverPQPool(uint32_t target)
 {
     for (;;) {
         uint32_t before[2], ends[2];
-        bool loaded;
         {
             LOCK2(cs_main, cs_wallet);
             if (!fPQRecovering || !PQWalletActive() || IsLocked() || fPQStateError ||
                 IsAbortingRescan()) return false;
-            loaded = fPQStateLoaded;
+            if (!fPQStateLoaded || !fPQRescanRequired || !fPQPoolVerified) return false;
             before[0] = nPQDerived[0]; before[1] = nPQDerived[1];
-            if (!loaded) {
-                // A v1 experimental wallet requires a complete migration of
-                // its old indices in a single transaction to stay loadable.
-                // All expensive derivations still release the locks per key.
-                for (uint32_t chain = 0; chain < 2; ++chain) {
-                    const uint32_t legacy = (static_cast<uint32_t>(vPQPool.size()) + 1 - chain) / 2;
-                    ends[chain] = std::max(legacy, (nPQNextIndex + 1 - chain) / 2);
-                }
-            } else {
-                if (!fPQRescanRequired || !fPQPoolVerified) return false;
-                uint32_t budget = PQ_RECOVERY_BATCH;
-                for (uint32_t chain = 0; chain < 2; ++chain) {
-                    const uint32_t desired = std::max(before[chain], PQDesiredEnd(nPQNext[chain], target));
-                    const uint32_t count = std::min(budget, desired - before[chain]);
-                    ends[chain] = before[chain] + count;
-                    budget -= count;
-                }
-                if (ends[0] == before[0] && ends[1] == before[1]) return true;
+            uint32_t budget = PQ_RECOVERY_BATCH;
+            for (uint32_t chain = 0; chain < 2; ++chain) {
+                const uint32_t desired = std::max(before[chain], PQDesiredEnd(nPQNext[chain], target));
+                const uint32_t count = std::min(budget, desired - before[chain]);
+                ends[chain] = before[chain] + count;
+                budget -= count;
             }
+            if (ends[0] == before[0] && ends[1] == before[1]) return true;
         }
 
         std::vector<PQChildRecord> children;
@@ -730,14 +673,11 @@ bool CWallet::RecoverPQPool(uint32_t target)
         {
             LOCK2(cs_main, cs_wallet);
             if (!fPQRecovering || !PQWalletActive() || IsLocked() || fPQStateError ||
-                IsAbortingRescan() || loaded != fPQStateLoaded ||
+                IsAbortingRescan() || !fPQStateLoaded ||
                 before[0] != nPQDerived[0] || before[1] != nPQDerived[1]) return false;
             // Keep any high-water advances recorded by live wallet events
             // while generating the batch; never overwrite a newer cursor.
-            const uint32_t next[2] = {
-                loaded ? nPQNext[0] : (nPQNextIndex + 1) / 2,
-                loaded ? nPQNext[1] : nPQNextIndex / 2
-            };
+            const uint32_t next[2] = {nPQNext[0], nPQNext[1]};
             // Reauthenticate staged records against the currently unlocked
             // master before persistence (including a relock/unlock race).
             for (const auto& child : children) {
@@ -747,7 +687,6 @@ bool CWallet::RecoverPQPool(uint32_t target)
                     tag != child.second.second) return false;
             }
             if (!CommitPQPoolState(next, ends, children, true)) return false;
-            if (!loaded) fPQPoolVerified = true;
         }
     }
 }
@@ -786,8 +725,7 @@ void CWallet::TrackPQOutputs(const CTransaction& tx)
 bool CWallet::PQNeedsRecovery() const
 {
     LOCK(cs_wallet);
-    return fPQRescanRequired || fPQRecovering || fPQStateError ||
-        (!fPQStateLoaded && (!mapPQKeys.empty() || !mapPQPool.empty() || nPQNextIndex != 0));
+    return fPQRescanRequired || fPQRecovering || fPQStateError;
 }
 
 bool CWallet::PreparePQIfInitialized(uint32_t requested)
@@ -817,9 +755,8 @@ bool CWallet::PreparePQPoolInternal(uint32_t requested)
         // Fresh issuance does not examine chain history. A restored backup
         // without PQ records is indistinguishable from first use; the user
         // must explicitly recover it before generating further addresses.
-        // Old experimental records are migrated only by explicit recovery.
         if (HasPQKeys()) return false;
-        if (!TopUpPQPool((nPQNextIndex + 1) / 2, nPQNextIndex / 2, target, false)) return false;
+        if (!TopUpPQPool(0, 0, target, false)) return false;
         fPQPoolVerified = true;
     }
     if (!fPQPoolVerified) {
@@ -895,12 +832,8 @@ bool CWallet::RecoverPQKeys(uint32_t requested, bool fullHistory)
         if (!PQRecoveryRangeAvailable(tip, start)) return false;
         fPQRecovering = true;
         guard.armed = true;
-        // Persist pending before releasing locks for existing v2 or fresh
-        // wallets. Old experimental records are already unusable until
-        // their atomic migration in RecoverPQPool.
-        if (fPQStateLoaded || (!HasPQKeys() && nPQNextIndex == 0)) {
-            if (!CommitPQPoolState(nPQNext, nPQDerived, {}, true)) return false;
-        }
+        // Persist pending before releasing locks, including fresh wallets.
+        if (!CommitPQPoolState(nPQNext, nPQDerived, {}, true)) return false;
     }
     if (!VerifyPQPoolForRecovery() || !RecoverPQPool(target)) return false;
     {
@@ -992,27 +925,11 @@ bool CWallet::GetPQKey(const uint256& id, mldsa65::Key& key) const
     LOCK(cs_wallet);
     key.reset();
     if (IsLocked() || fPQStateError) return false;
-    const auto it = mapPQKeys.find(id);
-    if (it == mapPQKeys.end()) {
-        const auto child = mapPQPool.find(id);
-        if (!fPQPoolVerified || fPQRescanRequired || child == mapPQPool.end()) return false;
-        uint256 commitment;
-        mldsa65::Key derived(nullptr, EVP_PKEY_free);
-        if (!DerivePQKey(child->second, commitment, derived) || commitment != id) return false;
-        key = std::move(derived);
-        return true;
-    }
-    // Legacy random and earlier deterministic encrypted seed records.
-    CKeyingMaterial plain;
-    if (!UnwrapPQSeed(id, it->second, plain) || plain.size() != mldsa65::SEED_SIZE) return false;
-    ScopedPQSeed seed;
-    std::copy(plain.begin(), plain.end(), seed.value.begin());
-    auto derived = mldsa65::FromSeed(seed.value);
-    mldsa65::PublicKey pub{};
-    mldsa65::KeyHash commitment{};
-    if (!derived || !mldsa65::ExportPublic(derived, pub) ||
-        !mldsa65::PublicKeyHash(pub, commitment) ||
-        !std::equal(commitment.begin(), commitment.end(), id.begin())) return false;
+    const auto child = mapPQPool.find(id);
+    if (!fPQPoolVerified || fPQRescanRequired || child == mapPQPool.end()) return false;
+    uint256 commitment;
+    mldsa65::Key derived(nullptr, EVP_PKEY_free);
+    if (!DerivePQKey(child->second, commitment, derived) || commitment != id) return false;
     key = std::move(derived);
     return true;
 }
@@ -1030,17 +947,7 @@ bool CWallet::Unlock(const SecureString& strWalletPassphrase)
                 return false;
             if (!crypter.Decrypt(pMasterKey.second.vchCryptedKey, _vMasterKey))
                 continue; // try another master key
-            if (CCryptoKeyStore::Unlock(_vMasterKey)) {
-                for (const auto& entry : mapPQKeys) {
-                    mldsa65::Key key(nullptr, EVP_PKEY_free);
-                    if (!GetPQKey(entry.first, key)) {
-                        Lock();
-                        LogPrintf("Error decrypting experimental PQ wallet key record\n");
-                        return false;
-                    }
-                }
-                return true;
-            }
+            if (CCryptoKeyStore::Unlock(_vMasterKey)) return true;
         }
     }
     return false;
@@ -4879,7 +4786,10 @@ CWallet* CWallet::CreateWalletFromFile(const std::string walletFile)
         std::unique_ptr<CWallet> tempWallet = MakeUnique<CWallet>(std::move(dbw));
         DBErrors nZapWalletRet = tempWallet->ZapWalletTx(vWtx);
         if (nZapWalletRet != DB_LOAD_OK) {
-            InitError(strprintf(_("Error loading %s: Wallet corrupted"), walletFile));
+            if (nZapWalletRet == DB_PQ_FORMAT_RETIRED)
+                InitError(strprintf(_("Error loading %s: This experimental PQ wallet format is no longer supported. Open a copy of the wallet using Garlicoin Core 0.18.7 or an earlier compatible regtest build."), walletFile));
+            else
+                InitError(strprintf(_("Error loading %s: Wallet corrupted"), walletFile));
             return nullptr;
         }
     }
@@ -4902,6 +4812,10 @@ CWallet* CWallet::CreateWalletFromFile(const std::string walletFile)
             InitWarning(strprintf(_("Error reading %s! All keys read correctly, but transaction data"
                                          " or address book entries might be missing or incorrect."),
                 walletFile));
+        }
+        else if (nLoadWalletRet == DB_PQ_FORMAT_RETIRED) {
+            InitError(strprintf(_("Error loading %s: This experimental PQ wallet format is no longer supported. Open a copy of the wallet using Garlicoin Core 0.18.7 or an earlier compatible regtest build."), walletFile));
+            return nullptr;
         }
         else if (nLoadWalletRet == DB_TOO_NEW) {
             InitError(strprintf(_("Error loading %s: Wallet requires newer version of %s"), walletFile, _(PACKAGE_NAME)));
